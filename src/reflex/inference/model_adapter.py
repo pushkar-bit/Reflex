@@ -556,7 +556,11 @@ class OllamaAdapter(ModelAdapter):
         model_id: str = "qwen3-vl:8b",
         *,
         base_url: Optional[str] = None,
-        timeout_seconds: float = 30.0,
+        timeout_seconds: float = 180.0,
+        keep_alive: str = "15m",
+        num_predict: int = 2048,
+        temperature: float = 0.1,
+        json_mode: bool = False,
     ) -> None:
         self.model_id = model_id
         resolved = (
@@ -569,6 +573,10 @@ class OllamaAdapter(ModelAdapter):
             resolved = f"http://{resolved}"
         self.base_url = resolved.rstrip("/")
         self.timeout_seconds = timeout_seconds
+        self.keep_alive = keep_alive
+        self.num_predict = num_predict
+        self.temperature = temperature
+        self.json_mode = json_mode
 
     @property
     def endpoint_url(self) -> str:
@@ -582,15 +590,25 @@ class OllamaAdapter(ModelAdapter):
         if context.image is not None:
             png_bytes = _encode_png_rgb(context.image)
             user_msg["images"] = [base64.b64encode(png_bytes).decode("ascii")]
-        return {
+        body: dict[str, object] = {
             "model": self.model_id,
             "stream": False,
-            "format": "json",
+            "keep_alive": self.keep_alive,
+            "options": {
+                "num_predict": self.num_predict,
+                "temperature": self.temperature,
+            },
             "messages": [
                 {"role": "system", "content": context.system_instructions},
                 user_msg,
             ],
         }
+        # Only apply Ollama's JSON grammar constraint when explicitly requested;
+        # thinking models (e.g. qwen3-vl:8b) can stall or truncate inside `thinking`
+        # under grammar-constrained output while Reflex validates JSON strictly anyway.
+        if self.json_mode:
+            body["format"] = "json"
+        return body
 
     def _post_json(self, body: dict[str, object]) -> dict[str, object]:
         req = urllib.request.Request(
@@ -632,6 +650,14 @@ class OllamaAdapter(ModelAdapter):
         )
         msg = raw_resp.get("message", {})
         raw_text = str(msg.get("content", "")).strip() if isinstance(msg, dict) else ""
+        if not raw_text:
+            done_reason = raw_resp.get("done_reason", "unknown")
+            thinking_len = len(str(msg.get("thinking", ""))) if isinstance(msg, dict) else 0
+            raise ModelError(
+                f"Ollama returned empty content (done_reason={done_reason}, "
+                f"eval_count={tokens_out}, thinking_chars={thinking_len}). "
+                "For thinking models like qwen3-vl:8b, raise num_predict or switch to a non-thinking vision model."
+            )
         proposal = parse_action_json(
             raw_text,
             request_id=request_id,

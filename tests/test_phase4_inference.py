@@ -174,7 +174,7 @@ class TestInferenceSchemaAndContext(unittest.TestCase):
 
         body = adapter.build_request_body(ctx)
         self.assertEqual(body["model"], "qwen3-vl:8b")
-        self.assertEqual(body["format"], "json")
+        self.assertNotIn("format", body)
         self.assertFalse(body["stream"])
         self.assertEqual(len(body["messages"][1]["images"]), 1)  # type: ignore[index]
 

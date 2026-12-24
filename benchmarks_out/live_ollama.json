@@ -1,0 +1,18 @@
+{
+  "mode": "live_model",
+  "provider": "ollama",
+  "model_id": "qwen3-vl:8b",
+  "trials": 3,
+  "success_count": 0,
+  "error_count": 3,
+  "errors": [
+    "Malformed action JSON: Expecting value: line 1 column 1 (char 0)",
+    "Malformed action JSON: Expecting value: line 1 column 1 (char 0)",
+    "Malformed action JSON: Expecting value: line 1 column 1 (char 0)"
+  ],
+  "latency_p50_ms": null,
+  "latency_p95_ms": null,
+  "tokens_input": 0,
+  "tokens_output": 0,
+  "latencies_ms": []
+}
