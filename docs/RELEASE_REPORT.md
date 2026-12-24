@@ -46,7 +46,7 @@ All 10 build phases from `prompts.txt` are implemented and wired end to end (`sr
 
 ## 4. Remaining External Blockers & Manual Verification Items
 
-1. **API credentials:** `ANTHROPIC_API_KEY` not set — live multimodal inference and live benchmark trials are unverified until configured in `.env`.
+1. **API credentials:** Set `GEMINI_API_KEY` in `.env` (default live provider: `gemini` / `gemini-2.5-flash` free tier) for live multimodal inference and live benchmarks (`python3 -m reflex.benchmarks.report --provider gemini`). `ANTHROPIC_API_KEY` remains supported as an optional alternative provider (`--provider anthropic`).
 2. **Local Vosk speech model:** No Vosk model weights installed under `models/` and `sounddevice`/`vosk` optional extras not installed — real microphone STT requires user installation per [`docs/SETUP_MACOS.md`](SETUP_MACOS.md).
 3. **macOS OS permissions:** Screen Recording, Microphone, and Accessibility permissions are required for live desktop capture (`--backend mss`) and live actuation (`PyAutoGUIBackend(allow_live=True)`).
 4. **Python dev tools:** `pytest`, `ruff`, and `mypy` are not installed globally (tests ran via stdlib `unittest`). Run `make setup` when desired.

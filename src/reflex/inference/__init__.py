@@ -25,6 +25,7 @@ from reflex.inference.context_builder import (
 )
 from reflex.inference.model_adapter import (
     AnthropicMessagesAdapter,
+    GeminiAdapter,
     InferenceEngine,
     InferenceEngineConfig,
     MockModelAdapter,
@@ -36,6 +37,7 @@ __all__ = [
     "AnthropicMessagesAdapter",
     "BudgetExceededError",
     "ContextBuilder",
+    "GeminiAdapter",
     "InferenceContext",
     "InferenceEngine",
     "InferenceEngineConfig",

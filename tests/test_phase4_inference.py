@@ -4,14 +4,21 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
+import tempfile
 import unittest
+import urllib.error
+from pathlib import Path
+from unittest import mock
 
+from reflex.config import load_dotenv
 from reflex.contracts import ActionProposal, ActionType, IntentSource, Region
 from reflex.inference import (
     ActionSchemaError,
     AnthropicMessagesAdapter,
     BudgetExceededError,
     ContextBuilder,
+    GeminiAdapter,
     InferenceEngine,
     InferenceEngineConfig,
     MockModelAdapter,
@@ -83,6 +90,92 @@ class TestInferenceSchemaAndContext(unittest.TestCase):
             asyncio.run(
                 adapter.propose_action(ctx, "req-1", CancellationTokenSource("req-1").token)
             )
+
+    def test_gemini_adapter_request_response_usage_and_429(self) -> None:
+        source = FakeScreenSource(width=32, height=24)
+        state = SharedRuntimeState()
+        intent, _, _ = state.bump_intent(source=IntentSource.TYPED, text="open folder", is_final=True)
+        ctx = ContextBuilder().build(frame=source.capture(1), intent=intent)
+        adapter = GeminiAdapter(model_id="gemini-2.5-flash", api_key_env="TEST_REFLEX_GEMINI_KEY")
+        self.assertIn("gemini-2.5-flash:generateContent", adapter.endpoint_url)
+        self.assertNotIn("key=", adapter.endpoint_url)
+
+        body = adapter.build_request_body(ctx)
+        self.assertIn("system_instruction", body)
+        self.assertEqual(body["generationConfig"]["responseMimeType"], "application/json")  # type: ignore[index]
+        parts = body["contents"][0]["parts"]  # type: ignore[index]
+        self.assertEqual(parts[1]["inline_data"]["mime_type"], "image/png")
+
+        # Missing env key raises ModelError
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("TEST_REFLEX_GEMINI_KEY", None)
+            with self.assertRaises(ModelError):
+                asyncio.run(
+                    adapter.propose_action(ctx, "req-g1", CancellationTokenSource("req-g1").token)
+                )
+
+        # Valid mocked REST response parses proposal + usageMetadata
+        fake_response = {
+            "candidates": [
+                {
+                    "content": {
+                        "parts": [
+                            {
+                                "text": json.dumps(
+                                    {
+                                        "action": "click",
+                                        "x": 12,
+                                        "y": 14,
+                                        "target_description": "Open folder",
+                                        "risk": "low",
+                                    }
+                                )
+                            }
+                        ]
+                    }
+                }
+            ],
+            "usageMetadata": {
+                "promptTokenCount": 180,
+                "candidatesTokenCount": 24,
+                "cachedContentTokenCount": 60,
+            },
+        }
+        with mock.patch.dict(os.environ, {"TEST_REFLEX_GEMINI_KEY": "fake-key-for-unit-test"}):
+            with mock.patch.object(adapter, "_post_json", return_value=fake_response):
+                resp = asyncio.run(
+                    adapter.propose_action(ctx, "req-g2", CancellationTokenSource("req-g2").token)
+                )
+        self.assertEqual(resp.provider, "gemini")
+        self.assertIsNotNone(resp.proposal)
+        self.assertEqual(resp.proposal.action, ActionType.CLICK)  # type: ignore[union-attr]
+        self.assertEqual(resp.usage.tokens_input, 180)
+        self.assertEqual(resp.usage.tokens_output, 24)
+        self.assertEqual(resp.usage.cache_read_tokens, 60)
+        self.assertEqual(resp.usage.estimated_cost_usd, 0.0)
+        self.assertTrue(resp.cache_hit)
+
+        # HTTP 429 maps to ModelRateLimitError
+        http_429 = urllib.error.HTTPError(
+            adapter.endpoint_url, 429, "Too Many Requests", {}, None  # type: ignore[arg-type]
+        )
+        with mock.patch("urllib.request.urlopen", side_effect=http_429):
+            with self.assertRaises(ModelRateLimitError):
+                adapter._post_json(body, "fake-key-for-unit-test")
+
+    def test_load_dotenv_preserves_existing_env(self) -> None:
+        with tempfile.NamedTemporaryFile("w", suffix=".env", delete=False) as tmp:
+            tmp.write('# comment\nTEST_DOTENV_A="hello"\nTEST_DOTENV_B=from_file\n')
+            env_path = Path(tmp.name)
+        try:
+            with mock.patch.dict(os.environ, {"TEST_DOTENV_B": "from_env"}, clear=False):
+                os.environ.pop("TEST_DOTENV_A", None)
+                loaded = load_dotenv(env_path)
+                self.assertEqual(loaded, 1)
+                self.assertEqual(os.environ["TEST_DOTENV_A"], "hello")
+                self.assertEqual(os.environ["TEST_DOTENV_B"], "from_env")
+        finally:
+            env_path.unlink(missing_ok=True)
 
 
 class TestInferenceEngine(unittest.TestCase):

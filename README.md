@@ -30,14 +30,17 @@ Model-agnostic, real-time concurrent computer-use AI runtime for macOS.
 ## Quickstart
 
 ```bash
-# Run Phase 1 test suite (works with Python 3.9+ stdlib or pytest)
+# Copy template and paste your Gemini API key into .env (never commit .env)
+cp .env.example .env
+# Run live stack with Gemini (or pass --provider mock for offline dry-run)
+make dev
+
+# Run Phase 1–10 test suite (works with Python 3.9+ stdlib or pytest)
 make test
+make test-dashboard
 
-# Optional: create a virtual environment and install dev dependencies
-make setup
-
-# Inspect configured runtime status (dry-run by default)
-make status
+# Run scripted fixture demo (correction, pointing, takeover, recipe)
+make demo
 ```
 
 ## Safety Defaults

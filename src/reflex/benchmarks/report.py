@@ -8,7 +8,7 @@ import json
 import platform
 import sys
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any, Optional, Sequence
 
 from reflex.benchmarks.concurrent import run_concurrent_trial
 from reflex.benchmarks.models import TrialResult
@@ -183,11 +183,87 @@ def _render_comparison_svg(results: Sequence[TrialResult], scenarios: Sequence[s
     return "\n".join(parts)
 
 
-def main() -> int:
-    results = asyncio.run(run_suite(trials=3))
-    summary = export_reports(results)
-    print(json.dumps(summary, indent=2))
-    return 0
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    import argparse
+    import os
+
+    from reflex.config import load_dotenv
+    from reflex.contracts.intent import IntentSource
+    from reflex.inference import AnthropicMessagesAdapter, ContextBuilder, GeminiAdapter
+    from reflex.perception.screen_capture import FakeScreenSource
+    from reflex.runtime.cancellation import CancellationTokenSource
+    from reflex.runtime.shared_state import SharedRuntimeState
+
+    load_dotenv()
+    parser = argparse.ArgumentParser(description="Run Project Reflex benchmark suite")
+    parser.add_argument("--trials", type=int, default=3, help="Trials per scenario")
+    parser.add_argument(
+        "--provider",
+        choices=("mock", "gemini", "anthropic"),
+        default=os.environ.get("REFLEX_MODEL_PROVIDER", "mock"),
+        help="Benchmark provider (mock runs full 60-trial synthetic suite; gemini/anthropic run live ping check)",
+    )
+    parser.add_argument("--model", default=None, help="Override model ID")
+    args = parser.parse_args(argv)
+
+    if args.provider == "mock":
+        results = asyncio.run(run_suite(trials=max(1, args.trials)))
+        summary = export_reports(results, trials=max(1, args.trials))
+        print(json.dumps(summary, indent=2))
+        return 0
+
+    model_id = args.model or (
+        "gemini-2.5-flash" if args.provider == "gemini" else "claude-3-5-sonnet-20241022"
+    )
+    adapter = (
+        GeminiAdapter(model_id=model_id)
+        if args.provider == "gemini"
+        else AnthropicMessagesAdapter(model_id=model_id)
+    )
+    source = FakeScreenSource(width=160, height=90)
+    state = SharedRuntimeState()
+    intent, _, _ = state.bump_intent(
+        source=IntentSource.TYPED,
+        text='Return {"action": "wait", "wait_ms": 10, "target_description": "benchmark ping"}',
+        is_final=True,
+    )
+    ctx = ContextBuilder().build(frame=source.capture(1), intent=intent)
+
+    async def _run_live() -> dict[str, Any]:
+        latencies: list[float] = []
+        errors: list[str] = []
+        tokens_in = 0
+        tokens_out = 0
+        for i in range(max(1, args.trials)):
+            cts = CancellationTokenSource(f"live-bench-{i}", intent_revision=1, screen_revision=1)
+            try:
+                resp = await adapter.propose_action(ctx, cts.request_id, cts.token)
+                latencies.append(round(resp.usage.latency_ms, 2))
+                tokens_in += resp.usage.tokens_input
+                tokens_out += resp.usage.tokens_output
+            except Exception as exc:  # noqa: BLE001
+                errors.append(str(exc))
+        return {
+            "mode": "live_model",
+            "provider": args.provider,
+            "model_id": model_id,
+            "trials": max(1, args.trials),
+            "success_count": len(latencies),
+            "error_count": len(errors),
+            "errors": errors,
+            "latency_p50_ms": percentile(latencies, 50),
+            "latency_p95_ms": percentile(latencies, 95),
+            "tokens_input": tokens_in,
+            "tokens_output": tokens_out,
+            "latencies_ms": latencies,
+        }
+
+    live_summary = asyncio.run(_run_live())
+    out_path = Path("benchmarks_out") / f"live_{args.provider}.json"
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(json.dumps(live_summary, indent=2), encoding="utf-8")
+    print(json.dumps(live_summary, indent=2))
+    return 0 if live_summary["success_count"] > 0 else 1
 
 
 if __name__ == "__main__":

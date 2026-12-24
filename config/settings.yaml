@@ -33,8 +33,8 @@ voice:
   resume_policy: revalidate_and_confirm
 
 inference:
-  provider: mock             # mock | anthropic | openai | gemini
-  model_id: mock-deterministic-v1
+  provider: gemini           # mock | gemini | anthropic
+  model_id: gemini-2.5-flash
   timeout_seconds: 15.0
   max_retries: 2
   enable_streaming: true

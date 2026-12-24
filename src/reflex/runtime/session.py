@@ -32,6 +32,7 @@ from reflex.inference import (
     AnthropicMessagesAdapter,
     BudgetExceededError,
     ContextBuilder,
+    GeminiAdapter,
     InferenceEngine,
     InferenceEngineConfig,
     MockModelAdapter,
@@ -126,6 +127,17 @@ class ReflexSession:
         # Model adapter
         if model_adapter is not None:
             self.model_adapter = model_adapter
+        elif settings.inference.provider == "gemini":
+            model_id = (
+                settings.inference.model_id
+                if settings.inference.model_id
+                and not settings.inference.model_id.startswith("mock-")
+                else "gemini-2.5-flash"
+            )
+            self.model_adapter = GeminiAdapter(
+                model_id=model_id,
+                timeout_seconds=settings.inference.timeout_seconds,
+            )
         elif settings.inference.provider == "anthropic":
             self.model_adapter = AnthropicMessagesAdapter(
                 model_id=settings.inference.model_id,

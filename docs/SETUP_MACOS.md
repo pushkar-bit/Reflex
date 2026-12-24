@@ -29,8 +29,13 @@ make build-overlay   # Outputs build/ghost_cursor_helper
 ```bash
 cp .env.example .env
 # Edit .env locally (never commit it) and set:
-# ANTHROPIC_API_KEY=sk-ant-...
+# GEMINI_API_KEY=your-key-here
+# REFLEX_MODEL_PROVIDER=gemini
+# REFLEX_MODEL_ID=gemini-2.5-flash
+#
+# Optional: Anthropic is also supported as an alternative provider:
 # REFLEX_MODEL_PROVIDER=anthropic
+# ANTHROPIC_API_KEY=your-key-here
 ```
 
 ## 4. Local Speech Model Setup (Vosk)

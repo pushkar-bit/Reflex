@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Optional, Sequence
 
 from reflex import __version__
-from reflex.config import load_action_policy, load_settings
+from reflex.config import load_action_policy, load_dotenv, load_settings
 from reflex.contracts.actions import ActionProposal, ActionType
 from reflex.contracts.frames import Region
 from reflex.contracts.intent import PointerSample, TranscriptKind, TranscriptSegment
@@ -53,6 +53,17 @@ def build_parser() -> argparse.ArgumentParser:
     )
     srv.add_argument("--port", type=int, default=None, help="Override loopback port")
     srv.add_argument("--host", default=None, help="Loopback host (127.0.0.1/localhost/::1)")
+    srv.add_argument(
+        "--provider",
+        choices=("mock", "gemini", "anthropic"),
+        default=None,
+        help="Override inference provider (default from settings/.env; Gemini uses GEMINI_API_KEY)",
+    )
+    srv.add_argument(
+        "--model",
+        default=None,
+        help="Override model ID (e.g. gemini-2.5-flash)",
+    )
     srv.add_argument(
         "--enable-os-hooks",
         action="store_true",
@@ -176,6 +187,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     command = args.command or "status"
+    load_dotenv()
 
     try:
         settings = load_settings(args.config)
@@ -234,6 +246,17 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         host = args.host or settings.server.host
         port = args.port if args.port is not None else settings.server.port
         token = os.environ.get("REFLEX_WS_TOKEN") or None
+        if args.provider or args.model:
+            from dataclasses import replace
+
+            provider = args.provider or settings.inference.provider
+            model_id = args.model or (
+                "gemini-2.5-flash" if provider == "gemini" else settings.inference.model_id
+            )
+            settings = replace(
+                settings,
+                inference=replace(settings.inference, provider=provider, model_id=model_id),
+            )
         session = ReflexSession(
             settings,
             policy_path=args.policy,

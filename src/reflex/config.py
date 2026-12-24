@@ -378,6 +378,38 @@ def _as_bool(value: str) -> bool:
     return value.strip().lower() in ("1", "true", "yes", "on")
 
 
+def load_dotenv(path: PathLike = ".env", *, override: bool = False) -> int:
+    """Safely load KEY=VALUE pairs from a local .env file without extra dependencies.
+
+    Existing process environment variables are preserved unless `override=True`.
+    Returns the number of variables loaded.
+    """
+    env_path = Path(path)
+    if not env_path.is_file():
+        return 0
+    loaded = 0
+    for raw_line in env_path.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        if line.startswith("export "):
+            line = line[7:].strip()
+        key, _, value = line.partition("=")
+        key = key.strip()
+        if not key:
+            continue
+        value = value.strip()
+        if len(value) >= 2 and (
+            (value.startswith('"') and value.endswith('"'))
+            or (value.startswith("'") and value.endswith("'"))
+        ):
+            value = value[1:-1]
+        if override or key not in os.environ:
+            os.environ[key] = value
+            loaded += 1
+    return loaded
+
+
 def load_settings(
     path: PathLike = "config/settings.yaml",
     env: Optional[Mapping[str, str]] = None,

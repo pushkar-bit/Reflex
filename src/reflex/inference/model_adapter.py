@@ -365,6 +365,180 @@ class AnthropicMessagesAdapter(ModelAdapter):
         )
 
 
+class GeminiAdapter(ModelAdapter):
+    """Real API-backed adapter for Google Gemini generateContent REST API (free-tier friendly).
+
+    Uses stdlib `urllib` so no third-party HTTP dependency is required.
+    Reads `GEMINI_API_KEY` from the environment and passes it via the `x-goog-api-key`
+    header (never hardcoded and never placed in URL query strings).
+    """
+
+    provider = "gemini"
+    supports_streaming = False
+    supports_prompt_caching = False
+    API_BASE = "https://generativelanguage.googleapis.com/v1beta/models"
+
+    def __init__(
+        self,
+        model_id: str = "gemini-2.5-flash",
+        *,
+        api_key_env: str = "GEMINI_API_KEY",
+        max_output_tokens: int = 256,
+        temperature: float = 0.2,
+        input_cost_per_mtok: float = 0.0,
+        output_cost_per_mtok: float = 0.0,
+        timeout_seconds: float = 15.0,
+    ) -> None:
+        self.model_id = model_id
+        self.api_key_env = api_key_env
+        self.max_output_tokens = max_output_tokens
+        self.temperature = temperature
+        self.input_cost_per_mtok = input_cost_per_mtok
+        self.output_cost_per_mtok = output_cost_per_mtok
+        self.timeout_seconds = timeout_seconds
+
+    def _get_api_key(self) -> str:
+        key = os.environ.get(self.api_key_env, "").strip()
+        if not key:
+            raise ModelError(
+                f"Missing API credentials: environment variable {self.api_key_env} is not set."
+            )
+        return key
+
+    @property
+    def endpoint_url(self) -> str:
+        return f"{self.API_BASE}/{self.model_id}:generateContent"
+
+    def build_request_body(self, context: InferenceContext) -> dict[str, object]:
+        parts: list[dict[str, object]] = [
+            {"text": json.dumps(context.to_prompt_payload())},
+        ]
+        if context.image is not None:
+            png_bytes = _encode_png_rgb(context.image)
+            parts.append(
+                {
+                    "inline_data": {
+                        "mime_type": "image/png",
+                        "data": base64.b64encode(png_bytes).decode("ascii"),
+                    }
+                }
+            )
+        return {
+            "system_instruction": {
+                "parts": [{"text": context.system_instructions}],
+            },
+            "contents": [
+                {
+                    "role": "user",
+                    "parts": parts,
+                }
+            ],
+            "generationConfig": {
+                "temperature": self.temperature,
+                "maxOutputTokens": self.max_output_tokens,
+                "responseMimeType": "application/json",
+            },
+        }
+
+    def _post_json(self, body: dict[str, object], api_key: str) -> dict[str, object]:
+        req = urllib.request.Request(
+            self.endpoint_url,
+            data=json.dumps(body).encode("utf-8"),
+            headers={
+                "Content-Type": "application/json",
+                "x-goog-api-key": api_key,
+            },
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=self.timeout_seconds) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            if exc.code == 429:
+                raise ModelRateLimitError(f"Gemini rate limit (429): {exc.reason}") from exc
+            raise ModelError(f"Gemini HTTP error {exc.code}: {exc.reason}") from exc
+        except urllib.error.URLError as exc:
+            raise ModelError(f"Gemini network error: {exc.reason}") from exc
+
+    def _parse_response(
+        self,
+        raw_resp: dict[str, object],
+        context: InferenceContext,
+        request_id: str,
+        latency_ms: float,
+        cancelled: bool,
+    ) -> ModelResponse:
+        usage_obj = raw_resp.get("usageMetadata", {})
+        tokens_in = int(usage_obj.get("promptTokenCount", 0)) if isinstance(usage_obj, dict) else 0
+        tokens_out = (
+            int(usage_obj.get("candidatesTokenCount", 0)) if isinstance(usage_obj, dict) else 0
+        )
+        cache_read = (
+            int(usage_obj.get("cachedContentTokenCount", 0)) if isinstance(usage_obj, dict) else 0
+        )
+        cost = (tokens_in / 1_000_000.0) * self.input_cost_per_mtok + (
+            tokens_out / 1_000_000.0
+        ) * self.output_cost_per_mtok
+        usage = ModelUsage(
+            tokens_input=tokens_in,
+            tokens_output=tokens_out,
+            cache_read_tokens=cache_read,
+            estimated_cost_usd=cost,
+            latency_ms=latency_ms,
+            cancelled=cancelled,
+        )
+
+        text_parts: list[str] = []
+        candidates = raw_resp.get("candidates", [])
+        if isinstance(candidates, list) and candidates:
+            first = candidates[0]
+            if isinstance(first, dict):
+                content = first.get("content", {})
+                if isinstance(content, dict):
+                    parts = content.get("parts", [])
+                    if isinstance(parts, list):
+                        for part in parts:
+                            if isinstance(part, dict) and "text" in part:
+                                text_parts.append(str(part["text"]))
+        raw_text = "\n".join(text_parts).strip()
+        proposal = parse_action_json(
+            raw_text,
+            request_id=request_id,
+            default_screen_revision=context.screen_revision,
+            default_intent_revision=context.intent_revision,
+            default_window_id=context.frame_metadata.active_window_id,
+        )
+        return ModelResponse(
+            request_id=request_id,
+            proposal=proposal,
+            usage=usage,
+            provider=self.provider,
+            model_id=self.model_id,
+            raw_output=raw_text,
+            cache_hit=cache_read > 0,
+        )
+
+    async def propose_action(
+        self,
+        context: InferenceContext,
+        request_id: str,
+        cancellation_token: CancellationToken,
+    ) -> ModelResponse:
+        api_key = self._get_api_key()
+        body = self.build_request_body(context)
+        start_ns = monotonic_ns()
+        loop = asyncio.get_running_loop()
+        raw_resp = await loop.run_in_executor(None, self._post_json, body, api_key)
+        latency_ms = (monotonic_ns() - start_ns) / 1_000_000.0
+        return self._parse_response(
+            raw_resp,
+            context,
+            request_id,
+            latency_ms,
+            cancellation_token.is_cancelled,
+        )
+
+
 @dataclass(frozen=True)
 class InferenceEngineConfig:
     max_rps: float = 2.0
