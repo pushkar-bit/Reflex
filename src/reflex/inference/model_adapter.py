@@ -539,6 +539,136 @@ class GeminiAdapter(ModelAdapter):
         )
 
 
+class OllamaAdapter(ModelAdapter):
+    """Local Ollama multimodal adapter using `/api/chat` over stdlib `urllib`.
+
+    Defaults to `http://localhost:11434` (override via `base_url`,
+    `REFLEX_OLLAMA_URL`, or `OLLAMA_HOST`). No API key required and `$0.0` local cost.
+    """
+
+    provider = "ollama"
+    supports_streaming = False
+    supports_prompt_caching = False
+    DEFAULT_BASE_URL = "http://localhost:11434"
+
+    def __init__(
+        self,
+        model_id: str = "qwen3-vl:8b",
+        *,
+        base_url: Optional[str] = None,
+        timeout_seconds: float = 30.0,
+    ) -> None:
+        self.model_id = model_id
+        resolved = (
+            base_url
+            or os.environ.get("REFLEX_OLLAMA_URL")
+            or os.environ.get("OLLAMA_HOST")
+            or self.DEFAULT_BASE_URL
+        ).strip()
+        if not resolved.startswith(("http://", "https://")):
+            resolved = f"http://{resolved}"
+        self.base_url = resolved.rstrip("/")
+        self.timeout_seconds = timeout_seconds
+
+    @property
+    def endpoint_url(self) -> str:
+        return f"{self.base_url}/api/chat"
+
+    def build_request_body(self, context: InferenceContext) -> dict[str, object]:
+        user_msg: dict[str, object] = {
+            "role": "user",
+            "content": json.dumps(context.to_prompt_payload()),
+        }
+        if context.image is not None:
+            png_bytes = _encode_png_rgb(context.image)
+            user_msg["images"] = [base64.b64encode(png_bytes).decode("ascii")]
+        return {
+            "model": self.model_id,
+            "stream": False,
+            "format": "json",
+            "messages": [
+                {"role": "system", "content": context.system_instructions},
+                user_msg,
+            ],
+        }
+
+    def _post_json(self, body: dict[str, object]) -> dict[str, object]:
+        req = urllib.request.Request(
+            self.endpoint_url,
+            data=json.dumps(body).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=self.timeout_seconds) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            if exc.code == 429:
+                raise ModelRateLimitError(f"Ollama rate limit (429): {exc.reason}") from exc
+            raise ModelError(f"Ollama HTTP error {exc.code}: {exc.reason}") from exc
+        except urllib.error.URLError as exc:
+            raise ModelError(
+                f"Ollama unreachable at {self.endpoint_url}: {exc.reason}. "
+                "Start Ollama with `ollama serve`."
+            ) from exc
+
+    def _parse_response(
+        self,
+        raw_resp: dict[str, object],
+        context: InferenceContext,
+        request_id: str,
+        latency_ms: float,
+        cancelled: bool,
+    ) -> ModelResponse:
+        tokens_in = int(raw_resp.get("prompt_eval_count", 0) or 0)
+        tokens_out = int(raw_resp.get("eval_count", 0) or 0)
+        usage = ModelUsage(
+            tokens_input=tokens_in,
+            tokens_output=tokens_out,
+            cache_read_tokens=0,
+            estimated_cost_usd=0.0,
+            latency_ms=latency_ms,
+            cancelled=cancelled,
+        )
+        msg = raw_resp.get("message", {})
+        raw_text = str(msg.get("content", "")).strip() if isinstance(msg, dict) else ""
+        proposal = parse_action_json(
+            raw_text,
+            request_id=request_id,
+            default_screen_revision=context.screen_revision,
+            default_intent_revision=context.intent_revision,
+            default_window_id=context.frame_metadata.active_window_id,
+        )
+        return ModelResponse(
+            request_id=request_id,
+            proposal=proposal,
+            usage=usage,
+            provider=self.provider,
+            model_id=self.model_id,
+            raw_output=raw_text,
+            cache_hit=False,
+        )
+
+    async def propose_action(
+        self,
+        context: InferenceContext,
+        request_id: str,
+        cancellation_token: CancellationToken,
+    ) -> ModelResponse:
+        body = self.build_request_body(context)
+        start_ns = monotonic_ns()
+        loop = asyncio.get_running_loop()
+        raw_resp = await loop.run_in_executor(None, self._post_json, body)
+        latency_ms = (monotonic_ns() - start_ns) / 1_000_000.0
+        return self._parse_response(
+            raw_resp,
+            context,
+            request_id,
+            latency_ms,
+            cancellation_token.is_cancelled,
+        )
+
+
 @dataclass(frozen=True)
 class InferenceEngineConfig:
     max_rps: float = 2.0

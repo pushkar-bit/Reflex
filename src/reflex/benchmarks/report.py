@@ -189,7 +189,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     from reflex.config import load_dotenv
     from reflex.contracts.intent import IntentSource
-    from reflex.inference import AnthropicMessagesAdapter, ContextBuilder, GeminiAdapter
+    from reflex.inference import AnthropicMessagesAdapter, ContextBuilder, GeminiAdapter, OllamaAdapter
     from reflex.perception.screen_capture import FakeScreenSource
     from reflex.runtime.cancellation import CancellationTokenSource
     from reflex.runtime.shared_state import SharedRuntimeState
@@ -199,9 +199,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser.add_argument("--trials", type=int, default=3, help="Trials per scenario")
     parser.add_argument(
         "--provider",
-        choices=("mock", "gemini", "anthropic"),
+        choices=("mock", "gemini", "anthropic", "ollama"),
         default=os.environ.get("REFLEX_MODEL_PROVIDER", "mock"),
-        help="Benchmark provider (mock runs full 60-trial synthetic suite; gemini/anthropic run live ping check)",
+        help="Benchmark provider (mock runs full 60-trial synthetic suite; live providers run ping check)",
     )
     parser.add_argument("--model", default=None, help="Override model ID")
     args = parser.parse_args(argv)
@@ -213,13 +213,18 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return 0
 
     model_id = args.model or (
-        "gemini-2.5-flash" if args.provider == "gemini" else "claude-3-5-sonnet-20241022"
-    )
-    adapter = (
-        GeminiAdapter(model_id=model_id)
+        "gemini-2.5-flash"
         if args.provider == "gemini"
-        else AnthropicMessagesAdapter(model_id=model_id)
+        else "qwen3-vl:8b"
+        if args.provider == "ollama"
+        else "claude-3-5-sonnet-20241022"
     )
+    if args.provider == "gemini":
+        adapter = GeminiAdapter(model_id=model_id)
+    elif args.provider == "ollama":
+        adapter = OllamaAdapter(model_id=model_id)
+    else:
+        adapter = AnthropicMessagesAdapter(model_id=model_id)
     source = FakeScreenSource(width=160, height=90)
     state = SharedRuntimeState()
     intent, _, _ = state.bump_intent(

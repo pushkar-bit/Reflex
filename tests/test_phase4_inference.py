@@ -25,6 +25,7 @@ from reflex.inference import (
     ModelError,
     ModelRateLimitError,
     ModelTimeoutError,
+    OllamaAdapter,
     StreamingActionBuffer,
     parse_action_json,
 )
@@ -162,6 +163,48 @@ class TestInferenceSchemaAndContext(unittest.TestCase):
         with mock.patch("urllib.request.urlopen", side_effect=http_429):
             with self.assertRaises(ModelRateLimitError):
                 adapter._post_json(body, "fake-key-for-unit-test")
+
+    def test_ollama_adapter_request_response_and_unreachable(self) -> None:
+        source = FakeScreenSource(width=32, height=24)
+        state = SharedRuntimeState()
+        intent, _, _ = state.bump_intent(source=IntentSource.TYPED, text="open folder", is_final=True)
+        ctx = ContextBuilder().build(frame=source.capture(1), intent=intent)
+        adapter = OllamaAdapter(model_id="qwen3-vl:8b", base_url="http://localhost:11434")
+        self.assertEqual(adapter.endpoint_url, "http://localhost:11434/api/chat")
+
+        body = adapter.build_request_body(ctx)
+        self.assertEqual(body["model"], "qwen3-vl:8b")
+        self.assertEqual(body["format"], "json")
+        self.assertFalse(body["stream"])
+        self.assertEqual(len(body["messages"][1]["images"]), 1)  # type: ignore[index]
+
+        fake_resp = {
+            "message": {
+                "content": json.dumps(
+                    {
+                        "action": "click",
+                        "x": 10,
+                        "y": 12,
+                        "target_description": "Open folder",
+                    }
+                )
+            },
+            "prompt_eval_count": 120,
+            "eval_count": 18,
+        }
+        with mock.patch.object(adapter, "_post_json", return_value=fake_resp):
+            resp = asyncio.run(
+                adapter.propose_action(ctx, "req-o1", CancellationTokenSource("req-o1").token)
+            )
+        self.assertEqual(resp.provider, "ollama")
+        self.assertEqual(resp.proposal.action, ActionType.CLICK)  # type: ignore[union-attr]
+        self.assertEqual(resp.usage.tokens_input, 120)
+        self.assertEqual(resp.usage.tokens_output, 18)
+        self.assertEqual(resp.usage.estimated_cost_usd, 0.0)
+
+        with mock.patch("urllib.request.urlopen", side_effect=urllib.error.URLError("Connection refused")):
+            with self.assertRaises(ModelError):
+                adapter._post_json(body)
 
     def test_load_dotenv_preserves_existing_env(self) -> None:
         with tempfile.NamedTemporaryFile("w", suffix=".env", delete=False) as tmp:

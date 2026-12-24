@@ -29,6 +29,7 @@ from reflex.inference.model_adapter import (
     InferenceEngine,
     InferenceEngineConfig,
     MockModelAdapter,
+    OllamaAdapter,
 )
 
 __all__ = [
@@ -48,6 +49,7 @@ __all__ = [
     "ModelResponse",
     "ModelTimeoutError",
     "ModelUsage",
+    "OllamaAdapter",
     "SYSTEM_INSTRUCTIONS_STATIC",
     "StreamingActionBuffer",
     "parse_action_json",

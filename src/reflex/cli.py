@@ -55,14 +55,30 @@ def build_parser() -> argparse.ArgumentParser:
     srv.add_argument("--host", default=None, help="Loopback host (127.0.0.1/localhost/::1)")
     srv.add_argument(
         "--provider",
-        choices=("mock", "gemini", "anthropic"),
+        choices=("mock", "gemini", "anthropic", "ollama"),
         default=None,
-        help="Override inference provider (default from settings/.env; Gemini uses GEMINI_API_KEY)",
+        help="Override inference provider (gemini, ollama, anthropic, or mock)",
     )
     srv.add_argument(
         "--model",
         default=None,
         help="Override model ID (e.g. gemini-2.5-flash)",
+    )
+    srv.add_argument(
+        "--backend",
+        choices=("fake", "mss"),
+        default=None,
+        help="Screen capture backend (mss for live macOS capture)",
+    )
+    srv.add_argument(
+        "--enable-voice",
+        action="store_true",
+        help="Enable live microphone capture with Vosk/mock STT",
+    )
+    srv.add_argument(
+        "--vosk-model",
+        default=None,
+        help="Path to local Vosk model directory (selects stt_provider=vosk)",
     )
     srv.add_argument(
         "--enable-os-hooks",
@@ -243,19 +259,40 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return 0
 
     if command == "serve":
+        from dataclasses import replace
+
         host = args.host or settings.server.host
         port = args.port if args.port is not None else settings.server.port
         token = os.environ.get("REFLEX_WS_TOKEN") or None
         if args.provider or args.model:
-            from dataclasses import replace
-
             provider = args.provider or settings.inference.provider
             model_id = args.model or (
-                "gemini-2.5-flash" if provider == "gemini" else settings.inference.model_id
+                "gemini-2.5-flash"
+                if provider == "gemini"
+                else "qwen3-vl:8b"
+                if provider == "ollama"
+                else settings.inference.model_id
             )
             settings = replace(
                 settings,
                 inference=replace(settings.inference, provider=provider, model_id=model_id),
+            )
+        if args.backend:
+            settings = replace(
+                settings,
+                perception=replace(settings.perception, capture_backend=args.backend),
+            )
+        if args.enable_voice or args.vosk_model:
+            vosk_path = args.vosk_model or settings.voice.vosk_model_path
+            stt_provider = "vosk" if vosk_path else settings.voice.stt_provider
+            settings = replace(
+                settings,
+                voice=replace(
+                    settings.voice,
+                    enabled=True,
+                    stt_provider=stt_provider,
+                    vosk_model_path=vosk_path,
+                ),
             )
         session = ReflexSession(
             settings,

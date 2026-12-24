@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import uuid
 from dataclasses import dataclass
-from typing import Callable, Optional
+from typing import TYPE_CHECKING, Callable, Optional
 
 from reflex.contracts.intent import IntentRevision, IntentSource, TranscriptKind, TranscriptSegment
 from reflex.contracts.telemetry import EventCategory, EventSeverity
@@ -18,10 +18,12 @@ from reflex.perception.voice_listener import (
     VoiceActivityDetector,
 )
 from reflex.runtime.event_bus import EventBus
-from reflex.runtime.scheduler import EventPriority, PriorityScheduler
 from reflex.runtime.shared_state import SharedRuntimeState
 from reflex.runtime.state_machine import AgentState, StateMachine
 from reflex.telemetry.metrics import MetricsCollector
+
+if TYPE_CHECKING:
+    from reflex.runtime.scheduler import PriorityScheduler
 
 
 # Common filler / non-actionable utterances that should not authorize blind resume.
@@ -132,6 +134,8 @@ class InterruptionController:
             intent_revision=self.state.intent_revision,
             screen_revision=self.state.screen_revision,
         )
+        from reflex.runtime.scheduler import EventPriority
+
         self.scheduler.submit(
             EventPriority.STOP,
             "stop",
@@ -169,6 +173,8 @@ class InterruptionController:
         if purged:
             self.metrics.inc("stale_proposals_rejected", len(purged))
         self.metrics.inc("interruptions")
+        from reflex.runtime.scheduler import EventPriority
+
         self.scheduler.submit(
             EventPriority.INTERRUPT,
             reason,
@@ -353,6 +359,8 @@ class InterruptionController:
                 intent_revision=rev.intent_revision,
                 screen_revision=self.state.screen_revision,
             )
+        from reflex.runtime.scheduler import EventPriority
+
         self.scheduler.submit(
             EventPriority.USER_INTENT,
             "final_intent",

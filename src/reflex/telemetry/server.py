@@ -20,17 +20,19 @@ import secrets
 import struct
 import urllib.parse
 from pathlib import Path
-from typing import Any, Callable, Mapping, Optional, Sequence
+from typing import TYPE_CHECKING, Any, Callable, Mapping, Optional, Sequence
 
 from reflex.config import redact_secrets
 from reflex.contracts.telemetry import EventCategory, TelemetryEvent
 from reflex.runtime.event_bus import EventBus
 from reflex.runtime.shared_state import SharedRuntimeState
 from reflex.runtime.state_machine import AgentState, StateMachine
-from reflex.tasks.checkpoint import CheckpointManager
-from reflex.tasks.recipes import RecipeManager
 from reflex.telemetry.metrics import MetricsCollector
 from reflex.telemetry.replay import ReplayRecorder
+
+if TYPE_CHECKING:
+    from reflex.tasks.checkpoint import CheckpointManager
+    from reflex.tasks.recipes import RecipeManager
 
 
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
