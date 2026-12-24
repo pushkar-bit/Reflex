@@ -48,6 +48,23 @@ class TestPhase10EndToEndSession(unittest.TestCase):
                 self.assertEqual(paused, ["global_hotkey_pause"])
                 self.assertEqual(router.handle_pointer("mouse_click", origin_is_agent=True), "ignored")
                 self.assertEqual(router.handle_pointer("mouse_click", origin_is_agent=False), "takeover")
+
+                # Dashboard UI focus suppresses keyboard/mouse takeover, while hotkeys stay live.
+                session.handle_control({"action": "ui_focus", "active": True})
+                self.assertEqual(router.handle_key("a", frozenset()), "ignored")
+                self.assertEqual(router.handle_pointer("mouse_click", origin_is_agent=False), "ignored")
+                self.assertEqual(router.handle_key("s", frozenset({"ctrl", "alt", "shift"})), "stop")
+                self.assertEqual(len(stopped), 2)
+
+                # typed_command clears takeover and suppresses immediate button-click self-pause.
+                session.state.set_stopped(False)
+                session.state_machine.reset("test_reset")
+                res = session.handle_control({"action": "typed_command", "text": "Open my project folder"})
+                self.assertTrue(res["ok"])
+                self.assertFalse(session.takeover.takeover_active)
+                self.assertFalse(session.state.paused)
+                self.assertEqual(router.handle_key("a", frozenset()), "ignored")
+                self.assertEqual(session.turn_status()["status"], "queued")
             finally:
                 session.close()
 

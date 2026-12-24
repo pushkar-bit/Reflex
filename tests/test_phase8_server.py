@@ -140,6 +140,37 @@ class TestLocalServerAndReplay(unittest.TestCase):
 
         asyncio.run(scenario())
 
+    def test_perception_flood_never_evicts_inference_events(self) -> None:
+        state = SharedRuntimeState()
+        sm = StateMachine()
+        bus = EventBus(simulated=True)
+        metrics = MetricsCollector(simulated=True)
+        srv = ReflexLocalServer(
+            shared_state=state,
+            state_machine=sm,
+            event_bus=bus,
+            metrics=metrics,
+            host="127.0.0.1",
+            port=0,
+            auth_token="tok-buf",
+        )
+        bus.add_handler(srv._handle_runtime_event)
+        try:
+            bus.emit("action_proposed", EventCategory.INFERENCE, payload={"action": "click"})
+            bus.emit("transcript_final", EventCategory.VOICE, payload={"text": "open folder"})
+            for i in range(500):
+                bus.emit("frame_captured", EventCategory.PERCEPTION, payload={"frame": i})
+            snap = srv.build_snapshot()
+            cats = {e["category"] for e in snap["recent_events"]}
+            self.assertIn("inference", cats)
+            self.assertIn("voice", cats)
+            self.assertIn("perception", cats)
+            self.assertEqual(snap["event_counts_by_category"]["inference"], 1)
+            self.assertEqual(snap["event_counts_by_category"]["voice"], 1)
+            self.assertEqual(snap["event_counts_by_category"]["perception"], 60)
+        finally:
+            bus.remove_handler(srv._handle_runtime_event)
+
 
 if __name__ == "__main__":
     unittest.main()

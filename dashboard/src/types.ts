@@ -66,6 +66,23 @@ export interface RecordingItem {
   size_bytes: number;
 }
 
+export interface TurnStatus {
+  status: string;
+  message: string;
+  request_id: string | null;
+  instruction: string;
+  last_proposal: {
+    action: string;
+    target: string;
+    x: number | null;
+    y: number | null;
+    request_id: string;
+  } | null;
+  last_outcome: string | null;
+  last_error: string | null;
+  updated_monotonic_ns: number;
+}
+
 export interface RuntimeSnapshot {
   type: "snapshot";
   state: string;
@@ -75,6 +92,7 @@ export interface RuntimeSnapshot {
   intent_revision: number;
   active_window_title: string | null;
   current_instruction: string;
+  turn_status: TurnStatus | null;
   metrics: MetricsSnapshot;
   checkpoint: TaskCheckpoint | null;
   approvals: ApprovalItem[];
@@ -82,5 +100,6 @@ export interface RuntimeSnapshot {
   recordings: RecordingItem[];
   recording_active: boolean;
   recent_events: TelemetryEvent[];
+  event_counts_by_category?: Record<string, number>;
   settings: Record<string, Record<string, unknown>>;
 }

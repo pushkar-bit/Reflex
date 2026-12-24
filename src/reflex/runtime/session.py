@@ -29,6 +29,7 @@ from reflex.execution import (
     TargetValidator,
 )
 from reflex.inference import (
+    ActionSchemaError,
     AnthropicMessagesAdapter,
     BudgetExceededError,
     ContextBuilder,
@@ -40,7 +41,12 @@ from reflex.inference import (
     ModelError,
     OllamaAdapter,
 )
-from reflex.overlay import GhostCursorController, GhostCursorState, OverlayControls
+from reflex.overlay import (
+    GhostCursorController,
+    GhostCursorState,
+    NativeSwiftOverlayClient,
+    OverlayControls,
+)
 from reflex.perception.change_detector import ChangeDetector, ChangeDetectorConfig
 from reflex.perception.interruption import InterruptionController, VoiceControllerConfig
 from reflex.perception.macos_hooks import (
@@ -87,6 +93,8 @@ class ReflexSession:
         backend: Optional[InputBackend] = None,
         stt_adapter: Optional[StreamingSTTAdapter] = None,
         enable_os_hooks: bool = False,
+        enable_overlay: Optional[bool] = None,
+        overlay_binary: Path = Path("build/ghost_cursor_helper"),
         db_path: Optional[Path] = None,
         recordings_dir: Path = Path("recordings"),
     ) -> None:
@@ -146,9 +154,10 @@ class ReflexSession:
                 and not settings.inference.model_id.startswith(("mock-", "gemini-"))
                 else "qwen3-vl:8b"
             )
+            ollama_timeout = max(settings.inference.timeout_seconds, 90.0)
             self.model_adapter = OllamaAdapter(
                 model_id=model_id,
-                timeout_seconds=settings.inference.timeout_seconds,
+                timeout_seconds=ollama_timeout,
             )
         elif settings.inference.provider == "anthropic":
             self.model_adapter = AnthropicMessagesAdapter(
@@ -197,8 +206,21 @@ class ReflexSession:
         )
 
         # Overlay, pointing, takeover
+        should_enable_overlay = (
+            bool(enable_overlay)
+            if enable_overlay is not None
+            else (
+                (enable_os_hooks or settings.overlay.enabled)
+                and settings.perception.capture_backend == "mss"
+                and overlay_binary.is_file()
+            )
+        )
+        self.native_overlay: Optional[NativeSwiftOverlayClient] = (
+            NativeSwiftOverlayClient(overlay_binary) if should_enable_overlay else None
+        )
         self.ghost_cursor = GhostCursorController(
             event_bus=self.event_bus,
+            native_client=self.native_overlay,
             exclude_from_capture=settings.overlay.exclude_from_capture,
             preview_delay_ms=settings.execution.preview_delay_ms,
         )
@@ -219,6 +241,11 @@ class ReflexSession:
         )
 
         # Inference engine
+        engine_timeout = (
+            max(settings.inference.timeout_seconds, 90.0)
+            if settings.inference.provider == "ollama"
+            else settings.inference.timeout_seconds
+        )
         self.context_builder = ContextBuilder()
         self.inference_engine = InferenceEngine(
             self.model_adapter,
@@ -227,7 +254,7 @@ class ReflexSession:
             metrics=self.metrics,
             config=InferenceEngineConfig(
                 max_rps=settings.runtime.max_inference_rps,
-                timeout_seconds=settings.inference.timeout_seconds,
+                timeout_seconds=engine_timeout,
                 max_retries=settings.inference.max_retries,
                 per_task_budget_usd=settings.inference.per_task_budget_usd,
                 daily_budget_usd=settings.inference.daily_budget_usd,
@@ -235,6 +262,7 @@ class ReflexSession:
         )
 
         # Runtime & voice controller
+        live_mss = settings.perception.capture_backend == "mss"
         self.runtime = ConcurrentRuntime(
             screen_source=self.screen_source,
             change_detector=ChangeDetector(
@@ -242,6 +270,8 @@ class ReflexSession:
                     global_threshold=settings.perception.change_threshold,
                     region_threshold=settings.perception.region_change_threshold,
                     coalesce_window_ms=float(settings.perception.coalesce_window_ms),
+                    perceptual_similarity_cutoff=0.92 if live_mss else 0.96,
+                    min_changed_tiles=2 if live_mss else 1,
                 )
             ),
             shared_state=self.state,
@@ -250,6 +280,7 @@ class ReflexSession:
             metrics=self.metrics,
             target_fps=float(settings.runtime.target_fps),
             observe_only=(settings.runtime.mode == "observe_only"),
+            count_model_calls=False,
             inference_cb=self._infer_callback,
             execution_cb=self._execute_callback,
         )
@@ -293,7 +324,48 @@ class ReflexSession:
         self._recent_outcomes: list[str] = []
         self._last_reference_frames: dict[str, FramePacket] = {}
         self._runtime_settings_overrides: dict[str, Any] = {}
+        self._turn_status: dict[str, Any] = {
+            "status": "idle",
+            "message": "Ready for instruction.",
+            "request_id": None,
+            "instruction": "",
+            "last_proposal": None,
+            "last_outcome": None,
+            "last_error": None,
+            "updated_monotonic_ns": monotonic_ns(),
+        }
         self.event_bus.add_handler(self.logger.log_event)
+
+    def _set_turn_status(
+        self,
+        status: str,
+        message: str,
+        *,
+        request_id: Optional[str] = None,
+        instruction: Optional[str] = None,
+        last_proposal: Optional[dict[str, Any]] = None,
+        last_outcome: Optional[str] = None,
+        last_error: Optional[str] = None,
+    ) -> None:
+        self._turn_status = {
+            "status": status,
+            "message": message,
+            "request_id": request_id if request_id is not None else self._turn_status.get("request_id"),
+            "instruction": (
+                instruction if instruction is not None else self._turn_status.get("instruction", "")
+            ),
+            "last_proposal": (
+                last_proposal if last_proposal is not None else self._turn_status.get("last_proposal")
+            ),
+            "last_outcome": (
+                last_outcome if last_outcome is not None else self._turn_status.get("last_outcome")
+            ),
+            "last_error": last_error,
+            "updated_monotonic_ns": monotonic_ns(),
+        }
+
+    def turn_status(self) -> dict[str, Any]:
+        return dict(self._turn_status)
 
     async def _infer_callback(
         self,
@@ -308,9 +380,23 @@ class ReflexSession:
             recent_outcomes=self._recent_outcomes,
             pointer_history=self.state.pointer_history_snapshot(),
         )
+        self._set_turn_status(
+            "awaiting_model",
+            f"Waiting on {self.model_adapter.provider} ({self.model_adapter.model_id})...",
+            request_id=cts.request_id,
+            instruction=intent.text,
+            last_error=None,
+        )
         try:
             proposal = await self.inference_engine.request_action(ctx, cts)
-        except (BudgetExceededError, ModelError) as exc:
+        except (BudgetExceededError, ModelError, ActionSchemaError) as exc:
+            self._set_turn_status(
+                "error",
+                f"Inference error: {exc}",
+                request_id=cts.request_id,
+                instruction=intent.text,
+                last_error=str(exc),
+            )
             self.event_bus.emit(
                 "inference_halted",
                 EventCategory.INFERENCE,
@@ -319,8 +405,31 @@ class ReflexSession:
                 payload={"error": str(exc)},
             )
             return None
+        if proposal is None:
+            reason = "cancelled/superseded" if cts.is_cancelled else "paused or stale intent"
+            self._set_turn_status(
+                "stale_rejected",
+                f"Proposal discarded ({reason}).",
+                request_id=cts.request_id,
+                instruction=intent.text,
+            )
+            return None
         if proposal is not None:
             self._last_reference_frames[proposal.request_id] = frame
+            proposal_summary = {
+                "action": proposal.action.value,
+                "target": proposal.target_description,
+                "x": proposal.x,
+                "y": proposal.y,
+                "request_id": proposal.request_id,
+            }
+            self._set_turn_status(
+                "validating",
+                f"Proposed {proposal.action.value}: {proposal.target_description}",
+                request_id=proposal.request_id,
+                instruction=intent.text,
+                last_proposal=proposal_summary,
+            )
             if proposal.x is not None and proposal.y is not None:
                 self.ghost_cursor.show(
                     x=proposal.x,
@@ -334,6 +443,11 @@ class ReflexSession:
     async def _execute_callback(self, proposal: ActionProposal) -> None:
         if self.ghost_cursor.is_preview_cancelled(proposal.request_id):
             self.metrics.inc("stale_proposals_rejected")
+            self._set_turn_status(
+                "stale_rejected",
+                "Preview cancelled before execution.",
+                request_id=proposal.request_id,
+            )
             return
         if self.state_machine.can_transition(AgentState.VALIDATING):
             self.state_machine.transition(
@@ -350,6 +464,14 @@ class ReflexSession:
             )
         finally:
             self.takeover.end_agent_input()
+
+        proposal_summary = {
+            "action": proposal.action.value,
+            "target": proposal.target_description,
+            "x": proposal.x,
+            "y": proposal.y,
+            "request_id": proposal.request_id,
+        }
 
         if validation.status == ValidationStatus.APPROVAL_REQUIRED:
             req = self.approval_gate.request_approval(
@@ -372,6 +494,13 @@ class ReflexSession:
                     "policy_requires_approval",
                     intent_revision=proposal.intent_revision,
                 )
+            self._set_turn_status(
+                "awaiting_approval",
+                f"Awaiting approval ({req.rule_id}): {proposal.target_description}",
+                request_id=proposal.request_id,
+                last_proposal=proposal_summary,
+                last_outcome=f"approval_required:{validation.reason}",
+            )
             self.event_bus.emit(
                 "approval_required",
                 EventCategory.VALIDATION,
@@ -389,6 +518,12 @@ class ReflexSession:
         if validation.status == ValidationStatus.PAUSED_FOR_USER:
             self.state.set_paused(True)
             self.state_machine.pause("policy_pause_for_user")
+            self._set_turn_status(
+                "paused",
+                f"Paused for user: {validation.reason}",
+                request_id=proposal.request_id,
+                last_proposal=proposal_summary,
+            )
             self.ghost_cursor.hide()
             return
 
@@ -406,6 +541,44 @@ class ReflexSession:
                 {"action": proposal.action.value, "target": proposal.target_description, "result": verified_text},
                 reversible=result.reversible,
                 undo_label="Undo text entry" if result.reversible else None,
+            )
+            status_key = (
+                "dry_run_completed" if result.status == ExecutionStatus.DRY_RUN else "executed"
+            )
+            self._set_turn_status(
+                status_key,
+                f"{result.status.value.upper()}: {proposal.action.value} — {proposal.target_description}",
+                request_id=proposal.request_id,
+                last_proposal=proposal_summary,
+                last_outcome=verified_text,
+            )
+            if result.status == ExecutionStatus.DRY_RUN and proposal.x is not None and proposal.y is not None:
+                self.ghost_cursor.show(
+                    x=proposal.x,
+                    y=proposal.y,
+                    label=f"DRY RUN: {proposal.target_description}",
+                    state=GhostCursorState.PROPOSED,
+                    request_id=proposal.request_id,
+                )
+                if self.native_overlay is not None:
+                    dwell_s = max(self.ghost_cursor.preview_delay_ms, 1200) / 1000.0
+                    await asyncio.sleep(dwell_s)
+        elif result.status == ExecutionStatus.REJECTED_STALE:
+            self._set_turn_status(
+                "stale_rejected",
+                f"Rejected as stale: {validation.reason}",
+                request_id=proposal.request_id,
+                last_proposal=proposal_summary,
+                last_outcome=result.message,
+            )
+        else:
+            self._set_turn_status(
+                "error",
+                f"Execution {result.status.value}: {result.message}",
+                request_id=proposal.request_id,
+                last_proposal=proposal_summary,
+                last_outcome=result.message,
+                last_error=result.message,
             )
         self.ghost_cursor.hide()
         if self.state_machine.state == AgentState.VALIDATING and self.state_machine.can_transition(AgentState.PLANNING):
@@ -433,11 +606,26 @@ class ReflexSession:
 
     def handle_control(self, cmd: Mapping[str, Any]) -> dict[str, Any]:
         action = str(cmd.get("action", "")).strip().lower()
+        if action == "ui_focus":
+            active = bool(cmd.get("active", False))
+            self.takeover.set_ui_focused(active)
+            return {"handled": True, "ok": True, "ui_focused": active}
+
         if action == "typed_command":
             text = str(cmd.get("text", "")).strip()
+            if not text:
+                return {"handled": True, "ok": False, "error": "Empty command"}
+            self.takeover.suppress_ui_interaction(2000.0)
+            self.takeover.clear_takeover()
             rev = self.voice.submit_typed_command(text)
             if rev is None:
                 return {"handled": True, "ok": False, "error": "Empty command"}
+            self._set_turn_status(
+                "queued",
+                f"Queued command: {text}",
+                instruction=text,
+                last_error=None,
+            )
             return {"handled": True, "ok": True, "intent_revision": rev.intent_revision}
 
         if action == "mute":
@@ -448,14 +636,18 @@ class ReflexSession:
             self.state.set_paused(True)
             self.ghost_cursor.cancel_preview()
             self.state_machine.pause(str(cmd.get("reason", "dashboard_pause")))
+            self._set_turn_status("paused", f"Paused: {cmd.get('reason', 'dashboard_pause')}")
             return {"handled": True, "ok": True, "state": self.state_machine.state.value}
 
         if action == "resume":
+            self.takeover.clear_takeover()
+            self.takeover.suppress_ui_interaction(1000.0)
             self.state.set_paused(False)
             if self.state_machine.state == AgentState.STOPPED:
                 self.state_machine.reset("dashboard_reset")
             elif self.state_machine.can_transition(AgentState.PLANNING):
                 self.state_machine.transition(AgentState.PLANNING, "dashboard_resume")
+            self._set_turn_status("idle", "Resumed and ready.")
             return {"handled": True, "ok": True, "state": self.state_machine.state.value}
 
         if action == "stop":
@@ -554,10 +746,22 @@ class ReflexSession:
     def close(self) -> None:
         if self.os_monitor is not None:
             self.os_monitor.stop()
+        if self.native_overlay is not None:
+            self.native_overlay.close()
         self.logger.close()
         self.db.close()
 
     async def run(self, duration_seconds: Optional[float] = None) -> dict[str, Any]:
+        if self.native_overlay is not None:
+            try:
+                self.native_overlay.start()
+            except Exception as exc:  # noqa: BLE001
+                self.event_bus.emit(
+                    "overlay_start_error",
+                    EventCategory.SYSTEM,
+                    severity=EventSeverity.WARNING,
+                    payload={"error": str(exc)},
+                )
         if self.os_monitor is not None:
             self.os_monitor.start()
         try:

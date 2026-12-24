@@ -181,6 +181,7 @@ class ConcurrentRuntime:
         scheduler: Optional[PriorityScheduler] = None,
         target_fps: float = 30.0,
         observe_only: bool = True,
+        count_model_calls: bool = True,
         inference_cb: Optional[InferenceCallback] = None,
         execution_cb: Optional[ExecutionCallback] = None,
         voice_worker: Optional[VoiceWorker] = None,
@@ -195,6 +196,7 @@ class ConcurrentRuntime:
         self.scheduler = scheduler or PriorityScheduler()
         self.target_fps = max(1.0, float(target_fps))
         self.observe_only = observe_only
+        self.count_model_calls = count_model_calls
         self._inference_cb = inference_cb
         self._execution_cb = execution_cb
         self._voice_worker = voice_worker
@@ -423,7 +425,8 @@ class ConcurrentRuntime:
                 payload={"trigger": evt.kind, "frame_id": frame.metadata.frame_id},
             )
             try:
-                self.metrics.inc("model_calls")
+                if self.count_model_calls:
+                    self.metrics.inc("model_calls")
                 proposal = await self._inference_cb(frame, intent, cts)
             except Exception as exc:  # noqa: BLE001
                 self._worker_errors.append(f"inference: {exc}")

@@ -1,5 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { filterEventsByCategory, fmtCost, fmtMs, stateBadgeClass } from "./format";
+import {
+  appendEventPerCategory,
+  filterEventsByCategory,
+  fmtCost,
+  fmtMs,
+  stateBadgeClass,
+  turnStatusBadgeClass,
+} from "./format";
 import type { RuntimeSnapshot, TelemetryEvent } from "./types";
 
 type Tab = "session" | "tasks" | "performance" | "timeline" | "recipes" | "settings";
@@ -42,6 +49,7 @@ export function App() {
   const [replayPlaying, setReplayPlaying] = useState(false);
 
   const wsRef = useRef<WebSocket | null>(null);
+  const lastFocusPingRef = useRef<number>(0);
 
   useEffect(() => {
     document.documentElement.setAttribute("data-theme", theme);
@@ -85,7 +93,7 @@ export function App() {
           setSnapshot(data as RuntimeSnapshot);
           setEvents(data.recent_events ?? []);
         } else if (data.type === "event" && data.event) {
-          setEvents((prev) => [...prev.slice(-249), data.event as TelemetryEvent]);
+          setEvents((prev) => appendEventPerCategory(prev, data.event as TelemetryEvent));
         } else if (data.type === "ack" && data.result) {
           if (data.result.ok === false && data.result.error) {
             setError(String(data.result.error));
@@ -111,6 +119,21 @@ export function App() {
     if (token) connect();
     return () => wsRef.current?.close();
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    if (!connected || !token.trim()) return;
+    const poll = window.setInterval(() => {
+      fetch(`/api/state?token=${encodeURIComponent(token.trim())}`)
+        .then((r) => (r.ok ? r.json() : null))
+        .then((s) => {
+          if (s && s.type === "snapshot") {
+            setSnapshot(s as RuntimeSnapshot);
+          }
+        })
+        .catch(() => {});
+    }, 1500);
+    return () => window.clearInterval(poll);
+  }, [connected, token]);
 
   const sendControl = (action: string, extra: Record<string, unknown> = {}) => {
     if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {
@@ -141,7 +164,18 @@ export function App() {
   };
 
   const visibleEvents = filterEventsByCategory(events, filterCategory);
+  const eventCounts = events.reduce<Record<string, number>>((acc, evt) => {
+    acc[evt.category] = (acc[evt.category] ?? 0) + 1;
+    return acc;
+  }, {});
   const currentReplayEvent = replayEvents[replayIndex] ?? null;
+
+  const submitCommand = () => {
+    const text = commandInput.trim();
+    if (!connected || !text) return;
+    sendControl("typed_command", { text });
+    setCommandInput("");
+  };
 
   return (
     <div className="app">
@@ -232,21 +266,74 @@ export function App() {
               <span className="badge">Window: {snapshot?.active_window_title ?? "None"}</span>
               <span className="badge">Mic: {muted ? "Muted" : "Ready"}</span>
               <span className="badge">Recording: {snapshot?.recording_active ? "Active" : "Off"}</span>
+              <span className={`badge ${turnStatusBadgeClass(snapshot?.turn_status?.status)}`}>
+                Turn: {snapshot?.turn_status?.status ?? "idle"}
+              </span>
             </div>
+            {snapshot?.turn_status && (
+              <div
+                style={{
+                  marginBottom: 12,
+                  padding: "8px 10px",
+                  borderRadius: 6,
+                  background: "rgba(128,128,128,0.10)",
+                  fontSize: 12,
+                }}
+              >
+                <div className="mono"><strong>{snapshot.turn_status.message}</strong></div>
+                {snapshot.turn_status.last_proposal && (
+                  <div className="mono" style={{ marginTop: 4, opacity: 0.9 }}>
+                    Last proposal: {snapshot.turn_status.last_proposal.action} —{" "}
+                    {snapshot.turn_status.last_proposal.target}
+                    {snapshot.turn_status.last_proposal.x !== null &&
+                    snapshot.turn_status.last_proposal.y !== null
+                      ? ` (${snapshot.turn_status.last_proposal.x}, ${snapshot.turn_status.last_proposal.y})`
+                      : ""}
+                  </div>
+                )}
+                {snapshot.turn_status.last_outcome && (
+                  <div className="mono" style={{ marginTop: 4, opacity: 0.85 }}>
+                    Outcome: {snapshot.turn_status.last_outcome}
+                  </div>
+                )}
+                {snapshot.turn_status.last_error && (
+                  <div className="mono" style={{ marginTop: 4, color: "#ef4444" }}>
+                    Error: {snapshot.turn_status.last_error}
+                  </div>
+                )}
+              </div>
+            )}
             <div className="row">
               <input
                 className="input"
                 value={commandInput}
                 onChange={(e) => setCommandInput(e.target.value)}
+                onFocus={() => {
+                  lastFocusPingRef.current = Date.now();
+                  if (connected) sendControl("ui_focus", { active: true });
+                }}
+                onBlur={() => {
+                  if (connected) sendControl("ui_focus", { active: false });
+                }}
+                onKeyDown={(e) => {
+                  if (connected && Date.now() - lastFocusPingRef.current > 3000) {
+                    lastFocusPingRef.current = Date.now();
+                    sendControl("ui_focus", { active: true });
+                  }
+                  if (e.key === "Enter" && !e.shiftKey) {
+                    e.preventDefault();
+                    submitCommand();
+                  }
+                }}
                 placeholder="Type an instruction (uses same intent pipeline as voice)"
               />
               <button
                 className="btn primary"
                 disabled={!connected || !commandInput.trim()}
-                onClick={() => {
-                  sendControl("typed_command", { text: commandInput.trim() });
-                  setCommandInput("");
+                onMouseDown={() => {
+                  if (connected) sendControl("ui_focus", { active: true });
                 }}
+                onClick={submitCommand}
               >
                 Send
               </button>
@@ -347,9 +434,9 @@ export function App() {
           <div className="row" style={{ justifyContent: "space-between", marginBottom: 8 }}>
             <h3 style={{ margin: 0 }}>Event Timeline</h3>
             <div className="row">
-              {["all", "state", "perception", "voice", "inference", "validation", "execution", "task"].map((cat) => (
+              {["all", "state", "perception", "voice", "scheduler", "inference", "validation", "execution", "task"].map((cat) => (
                 <button key={cat} className={`tab ${filterCategory === cat ? "active" : ""}`} onClick={() => setFilterCategory(cat)}>
-                  {cat}
+                  {cat === "all" ? `all (${events.length})` : `${cat} (${eventCounts[cat] ?? 0})`}
                 </button>
               ))}
             </div>

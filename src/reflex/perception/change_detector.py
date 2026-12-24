@@ -19,6 +19,7 @@ class ChangeDetectorConfig:
     region_threshold: float = 0.05
     perceptual_similarity_cutoff: float = 0.96
     coalesce_window_ms: float = 40.0
+    min_changed_tiles: int = 1
     ignore_regions: Tuple[Region, ...] = ()
 
 
@@ -170,11 +171,12 @@ class ChangeDetector:
         )
 
         # Ignore tiny visual jitter when neither window, global threshold,
-        # perceptual similarity, nor region threshold crossed.
+        # perceptual similarity, nor enough region tiles crossed.
+        region_triggered = len(changed_regions) >= max(1, self.config.min_changed_tiles)
         is_meaningful = (
             window_changed
             or diff_score >= self.config.global_threshold
-            or bool(changed_regions)
+            or region_triggered
             or similarity < self.config.perceptual_similarity_cutoff
         )
 

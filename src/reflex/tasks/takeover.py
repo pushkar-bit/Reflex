@@ -33,12 +33,46 @@ class HumanTakeoverController:
         self._agent_grace_ns = int(agent_input_grace_ms * 1_000_000)
         self._lock = threading.Lock()
         self._agent_acting_until_ns = 0
+        self._ui_suppress_until_ns = 0
+        self._ui_focused = False
         self._takeover_active = False
 
     @property
     def takeover_active(self) -> bool:
         with self._lock:
             return self._takeover_active
+
+    def set_ui_focused(self, active: bool, *, safety_timeout_ms: float = 15000.0) -> None:
+        """Suppress takeover while user is actively typing in the Reflex dashboard UI.
+
+        A safety timeout guarantees suppression auto-expires if a blur event is missed.
+        Global hardware hotkeys are matched before `observe_input_event` and stay active.
+        """
+        with self._lock:
+            self._ui_focused = bool(active)
+            if active:
+                span_ns = int(max(0.0, safety_timeout_ms) * 1_000_000)
+                self._ui_suppress_until_ns = max(
+                    self._ui_suppress_until_ns, monotonic_ns() + span_ns
+                )
+            else:
+                # Short grace window so clicking Send / blurring input doesn't self-pause.
+                self._ui_suppress_until_ns = max(
+                    monotonic_ns() + 400_000_000, 0
+                )
+
+    def suppress_ui_interaction(self, duration_ms: float = 1500.0) -> None:
+        """Briefly suppress takeover around a dashboard-submitted command or button click."""
+        span_ns = int(max(0.0, duration_ms) * 1_000_000)
+        with self._lock:
+            self._ui_suppress_until_ns = max(
+                self._ui_suppress_until_ns, monotonic_ns() + span_ns
+            )
+
+    def clear_takeover(self) -> None:
+        """Clear takeover latch when user explicitly submits a new command or resumes."""
+        with self._lock:
+            self._takeover_active = False
 
     def mark_agent_input(self, duration_ms: Optional[float] = None) -> None:
         """Tag upcoming OS input window as agent-generated so self-input isn't mistaken."""
@@ -61,7 +95,7 @@ class HumanTakeoverController:
             return False
         now_ns = monotonic_ns()
         with self._lock:
-            if now_ns <= self._agent_acting_until_ns:
+            if now_ns <= self._agent_acting_until_ns or now_ns <= self._ui_suppress_until_ns:
                 return False
             self._takeover_active = True
 

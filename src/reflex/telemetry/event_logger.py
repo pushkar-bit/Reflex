@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any, Mapping, Optional, Union
 
 from reflex.config import redact_secrets
-from reflex.contracts.telemetry import TelemetryEvent
+from reflex.contracts.telemetry import EventSeverity, TelemetryEvent
 
 PathLike = Union[str, Path]
 
@@ -23,11 +23,13 @@ class JsonlEventLogger:
         enabled: bool = True,
         redact: bool = True,
         flush_each: bool = False,
+        skip_debug: bool = True,
     ) -> None:
         self.path = Path(path)
         self.enabled = enabled
         self.redact = redact
         self.flush_each = flush_each
+        self.skip_debug = skip_debug
         self._lock = threading.Lock()
         self._file: Optional[Any] = None
         self._written_count = 0
@@ -47,6 +49,8 @@ class JsonlEventLogger:
 
     def log_event(self, event: TelemetryEvent) -> None:
         if not self.enabled:
+            return
+        if self.skip_debug and event.severity == EventSeverity.DEBUG:
             return
         record: Mapping[str, Any] = event.to_dict()
         if self.redact:

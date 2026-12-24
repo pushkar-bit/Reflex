@@ -37,6 +37,9 @@ if TYPE_CHECKING:
 
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 _WS_MAGIC = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+_DEFAULT_CATEGORY_BUFFER_CAP = 100
+_PERCEPTION_BUFFER_CAP = 60
+_PERCEPTION_SNAPSHOT_LIMIT = 30
 
 
 def _ws_accept_key(client_key: str) -> str:
@@ -106,6 +109,7 @@ class ReflexLocalServer:
         approvals_provider: Optional[Callable[[], list[dict[str, Any]]]] = None,
         on_command: Optional[Callable[[dict[str, Any]], dict[str, Any]]] = None,
         settings_provider: Optional[Callable[[], Mapping[str, Any]]] = None,
+        turn_status_provider: Optional[Callable[[], Mapping[str, Any]]] = None,
     ) -> None:
         if host not in _LOOPBACK_HOSTS:
             raise ValueError(f"ReflexLocalServer must bind to loopback only, got {host!r}")
@@ -124,9 +128,10 @@ class ReflexLocalServer:
         self._approvals_provider = approvals_provider
         self._on_command = on_command
         self._settings_provider = settings_provider
+        self._turn_status_provider = turn_status_provider
         self._server: Optional[asyncio.AbstractServer] = None
         self._ws_clients: set[asyncio.StreamWriter] = set()
-        self._recent_events: list[dict[str, Any]] = []
+        self._events_by_category: dict[str, list[dict[str, Any]]] = {}
         self._bound_port: int = port
         self._event_bus_handler = self._handle_runtime_event
         self._loop: Optional[asyncio.AbstractEventLoop] = None
@@ -157,6 +162,17 @@ class ReflexLocalServer:
             return False
         return hmac.compare_digest(candidate, self.auth_token)
 
+    def _collect_recent_events(self) -> list[dict[str, Any]]:
+        """Merge protected per-category ring buffers so perception never evicts other events."""
+        merged: list[dict[str, Any]] = []
+        for cat, items in self._events_by_category.items():
+            if cat == EventCategory.PERCEPTION.value:
+                merged.extend(items[-_PERCEPTION_SNAPSHOT_LIMIT:])
+            else:
+                merged.extend(items)
+        merged.sort(key=lambda e: int(e.get("monotonic_ns", 0) or 0))
+        return merged
+
     def build_snapshot(self) -> dict[str, Any]:
         intent = self.state.current_intent
         checkpoint = self.state.task_checkpoint
@@ -165,6 +181,7 @@ class ReflexLocalServer:
             if self.recipe_manager is not None
             else []
         )
+        event_counts = {cat: len(items) for cat, items in self._events_by_category.items()}
         return redact_secrets(
             {
                 "type": "snapshot",
@@ -175,13 +192,17 @@ class ReflexLocalServer:
                 "intent_revision": self.state.intent_revision,
                 "active_window_title": self.state.active_window_title,
                 "current_instruction": intent.text if intent else "",
+                "turn_status": (
+                    dict(self._turn_status_provider()) if self._turn_status_provider else None
+                ),
                 "metrics": self.metrics.snapshot(),
                 "checkpoint": checkpoint.to_dict() if checkpoint else None,
                 "approvals": self._approvals_provider() if self._approvals_provider else [],
                 "recipes": recipes_list,
                 "recordings": self.replay.list_recordings(),
                 "recording_active": self.replay.active_session_id is not None,
-                "recent_events": self._recent_events[-100:],
+                "recent_events": self._collect_recent_events(),
+                "event_counts_by_category": event_counts,
                 "settings": dict(self._settings_provider()) if self._settings_provider else {},
             }
         )
@@ -230,9 +251,16 @@ class ReflexLocalServer:
 
     def _handle_runtime_event(self, event: TelemetryEvent) -> None:
         safe = redact_secrets(event.to_dict())
-        self._recent_events.append(safe)
-        if len(self._recent_events) > 250:
-            self._recent_events = self._recent_events[-250:]
+        category = str(safe.get("category", "system"))
+        bucket = self._events_by_category.setdefault(category, [])
+        bucket.append(safe)
+        cap = (
+            _PERCEPTION_BUFFER_CAP
+            if category == EventCategory.PERCEPTION.value
+            else _DEFAULT_CATEGORY_BUFFER_CAP
+        )
+        if len(bucket) > cap:
+            del bucket[:-cap]
         self.replay.record(event)
         if self._ws_clients and self._loop is not None:
             frame = _encode_ws_text(json.dumps({"type": "event", "event": safe}, default=str))

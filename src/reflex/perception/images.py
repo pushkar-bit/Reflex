@@ -104,6 +104,28 @@ class RawImage:
                     ) >> 8
         return RawImage(width=tw, height=th, channels=1, data=bytes(out))
 
+    def downscale_max_width(self, max_width: int = 960) -> RawImage:
+        """Fast nearest-neighbor color downscale keeping aspect ratio for VLM requests."""
+        if max_width <= 0 or self.width <= max_width:
+            return self
+        target_w = max_width
+        target_h = max(1, (self.height * target_w) // self.width)
+        ch = self.channels
+        src_w = self.width
+        src_h = self.height
+        data = self.data
+        out = bytearray(target_w * target_h * ch)
+        for ty in range(target_h):
+            sy = (ty * src_h) // target_h
+            src_row = sy * src_w * ch
+            dst_row = ty * target_w * ch
+            for tx in range(target_w):
+                sx = (tx * src_w) // target_w
+                si = src_row + sx * ch
+                di = dst_row + tx * ch
+                out[di : di + ch] = data[si : si + ch]
+        return RawImage(width=target_w, height=target_h, channels=ch, data=bytes(out))
+
 
 def dhash64(image: RawImage) -> int:
     """Compute a 64-bit perceptual difference hash on a 9x8 downsampled grayscale image."""

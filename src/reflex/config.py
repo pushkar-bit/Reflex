@@ -23,6 +23,20 @@ _SENSITIVE_KEY_MARKERS = (
     "authorization",
 )
 
+# Numeric usage telemetry keys contain the substring "token" but are never secrets.
+_SAFE_TOKEN_COUNT_KEYS = frozenset(
+    {
+        "tokens_input",
+        "tokens_output",
+        "tokens_in",
+        "tokens_out",
+        "cache_read_tokens",
+        "prompt_tokens",
+        "completion_tokens",
+        "total_tokens",
+    }
+)
+
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 _VALID_RUNTIME_MODES = frozenset({"dry_run", "observe_only", "live"})
 
@@ -34,7 +48,11 @@ def redact_secrets(data: Any) -> Any:
         for key, value in data.items():
             key_str = str(key)
             lowered = key_str.lower()
-            if any(marker in lowered for marker in _SENSITIVE_KEY_MARKERS) and value:
+            if (
+                lowered not in _SAFE_TOKEN_COUNT_KEYS
+                and any(marker in lowered for marker in _SENSITIVE_KEY_MARKERS)
+                and value
+            ):
                 redacted[key_str] = "[REDACTED]"
             else:
                 redacted[key_str] = redact_secrets(value)

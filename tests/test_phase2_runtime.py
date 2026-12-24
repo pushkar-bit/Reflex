@@ -148,6 +148,38 @@ class TestChangeDetection(unittest.TestCase):
         self.assertEqual(hamming_similarity(dhash64(a), dhash64(a)), 1.0)
         self.assertLess(hamming_similarity(dhash64(a), dhash64(b)), 1.0)
 
+    def test_min_changed_tiles_suppresses_tiny_single_tile_jitter(self) -> None:
+        detector = ChangeDetector(
+            ChangeDetectorConfig(
+                global_threshold=0.035,
+                region_threshold=0.12,
+                perceptual_similarity_cutoff=0.92,
+                coalesce_window_ms=0.0,
+                min_changed_tiles=2,
+            )
+        )
+        base = RawImage.solid(160, 120, (20, 20, 20))
+        detector.process_frame(base, frame_id="f0", monotonic_ns=0, current_revision=0, active_window_id="w1")
+        # Small single-tile flicker (e.g. FPS badge / blinking cursor)
+        jitter = base.with_rect(Region(x=4, y=4, width=10, height=10), (200, 200, 200))
+        self.assertIsNone(
+            detector.process_frame(jitter, frame_id="f1", monotonic_ns=1_000, current_revision=1, active_window_id="w1")
+        )
+        # Real multi-tile window change still fires immediately
+        real_change = base.with_rect(Region(x=40, y=40, width=80, height=50), (220, 220, 220))
+        evt = detector.process_frame(
+            real_change, frame_id="f2", monotonic_ns=2_000, current_revision=1, active_window_id="w1"
+        )
+        self.assertIsNotNone(evt)
+
+    def test_downscale_max_width_preserves_aspect(self) -> None:
+        img = RawImage.solid(1512, 982, (10, 20, 30))
+        scaled = img.downscale_max_width(960)
+        self.assertEqual(scaled.width, 960)
+        self.assertLess(scaled.height, 982)
+        self.assertEqual(scaled.channels, 3)
+        self.assertIs(scaled.downscale_max_width(1200), scaled)
+
 
 class TestConcurrentRuntime(unittest.TestCase):
     def test_30fps_capture_with_slow_2fps_model_keeps_latest_frame_and_bounded_memory(self) -> None:

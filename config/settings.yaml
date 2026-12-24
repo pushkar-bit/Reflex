@@ -17,11 +17,11 @@ perception:
   capture_backend: fake      # fake | mss (selected in Phase 2)
   selected_display_index: 0
   selected_window_title: null
-  change_threshold: 0.02
-  region_change_threshold: 0.05
+  change_threshold: 0.035
+  region_change_threshold: 0.12
   downsample_width: 320
   downsample_height: 180
-  coalesce_window_ms: 40
+  coalesce_window_ms: 250
 
 voice:
   enabled: false
@@ -35,8 +35,8 @@ voice:
 inference:
   provider: gemini           # mock | gemini | anthropic
   model_id: gemini-2.5-flash
-  timeout_seconds: 15.0
-  max_retries: 2
+  timeout_seconds: 90.0
+  max_retries: 1
   enable_streaming: true
   enable_prompt_caching: true
   per_task_budget_usd: 0.50

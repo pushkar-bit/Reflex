@@ -561,6 +561,7 @@ class OllamaAdapter(ModelAdapter):
         num_predict: int = 2048,
         temperature: float = 0.1,
         json_mode: bool = False,
+        max_image_width: int = 960,
     ) -> None:
         self.model_id = model_id
         resolved = (
@@ -577,6 +578,7 @@ class OllamaAdapter(ModelAdapter):
         self.num_predict = num_predict
         self.temperature = temperature
         self.json_mode = json_mode
+        self.max_image_width = max_image_width
 
     @property
     def endpoint_url(self) -> str:
@@ -588,7 +590,8 @@ class OllamaAdapter(ModelAdapter):
             "content": json.dumps(context.to_prompt_payload()),
         }
         if context.image is not None:
-            png_bytes = _encode_png_rgb(context.image)
+            scaled = context.image.downscale_max_width(self.max_image_width)
+            png_bytes = _encode_png_rgb(scaled)
             user_msg["images"] = [base64.b64encode(png_bytes).decode("ascii")]
         body: dict[str, object] = {
             "model": self.model_id,

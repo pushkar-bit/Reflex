@@ -89,12 +89,20 @@ class TestConfigAndPolicy(unittest.TestCase):
                 "api_key": "sk-secret-value",
                 "nested": {"ws_token": "tok-123", "model": "mock"},
                 "empty_password": "",
+                "tokens_input": 1234,
+                "tokens_output": 56,
+                "tokens_in": 12,
+                "tokens_out": 34,
             }
         )
         self.assertEqual(redacted["api_key"], "[REDACTED]")
         self.assertEqual(redacted["nested"]["ws_token"], "[REDACTED]")
         self.assertEqual(redacted["nested"]["model"], "mock")
         self.assertEqual(redacted["empty_password"], "")
+        self.assertEqual(redacted["tokens_input"], 1234)
+        self.assertEqual(redacted["tokens_output"], 56)
+        self.assertEqual(redacted["tokens_in"], 12)
+        self.assertEqual(redacted["tokens_out"], 34)
 
 
 if __name__ == "__main__":

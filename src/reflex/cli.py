@@ -316,12 +316,15 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             approvals_provider=session.pending_approvals,
             on_command=session.handle_control,
             settings_provider=session.safe_settings,
+            turn_status_provider=session.turn_status,
         )
 
         async def _serve_forever() -> None:
             bound = await server.start()
+            overlay_state = "enabled" if session.native_overlay is not None else "disabled"
             print(
-                f"Reflex fully wired session running (mode={settings.runtime.mode}, dry_run={settings.execution.dry_run}):\n"
+                f"Reflex fully wired session running (mode={settings.runtime.mode}, "
+                f"dry_run={settings.execution.dry_run}, overlay={overlay_state}):\n"
                 f"  Dashboard URL: http://{host}:{bound}/?token={server.auth_token}\n"
                 f"  WebSocket URL: ws://{host}:{bound}/ws?token={server.auth_token}\n"
                 f"  Session token: {server.auth_token}",
