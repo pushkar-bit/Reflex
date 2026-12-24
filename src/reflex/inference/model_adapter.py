@@ -1,0 +1,539 @@
+"""Concrete model adapters (deterministic Mock + Anthropic API) and budgeted InferenceEngine."""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import json
+import os
+import struct
+import time
+import urllib.error
+import urllib.request
+import uuid
+import zlib
+from collections import deque
+from dataclasses import dataclass
+from typing import Callable, Deque, Optional, Sequence
+
+from reflex.contracts.actions import ActionProposal, ActionType, AdvisoryRisk
+from reflex.contracts.telemetry import EventCategory, EventSeverity
+from reflex.contracts.time import monotonic_ns
+from reflex.inference.action_schema import (
+    ActionSchemaError,
+    StreamingActionBuffer,
+    parse_action_json,
+)
+from reflex.inference.base_adapter import (
+    BudgetExceededError,
+    ModelAdapter,
+    ModelError,
+    ModelRateLimitError,
+    ModelResponse,
+    ModelTimeoutError,
+    ModelUsage,
+)
+from reflex.inference.context_builder import InferenceContext
+from reflex.perception.images import RawImage
+from reflex.runtime.cancellation import CancellationToken, CancellationTokenSource
+from reflex.runtime.event_bus import EventBus
+from reflex.runtime.shared_state import SharedRuntimeState
+from reflex.telemetry.metrics import MetricsCollector
+
+
+def _encode_png_rgb(image: RawImage) -> bytes:
+    """Minimal stdlib PNG encoder for RGB images sent to multimodal APIs."""
+    if image.channels == 4:
+        rgb = bytearray()
+        for i in range(0, len(image.data), 4):
+            rgb.extend(image.data[i : i + 3])
+        raw = bytes(rgb)
+    elif image.channels == 1:
+        rgb = bytearray()
+        for b in image.data:
+            rgb.extend((b, b, b))
+        raw = bytes(rgb)
+    else:
+        raw = image.data
+
+    stride = image.width * 3
+    scanlines = bytearray()
+    for y in range(image.height):
+        scanlines.append(0)  # filter type 0
+        scanlines.extend(raw[y * stride : (y + 1) * stride])
+
+    def _chunk(tag: bytes, data: bytes) -> bytes:
+        crc = zlib.crc32(tag + data) & 0xFFFFFFFF
+        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", crc)
+
+    ihdr = struct.pack(">IIBBBBB", image.width, image.height, 8, 2, 0, 0, 0)
+    return b"\x89PNG\r\n\x1a\n" + _chunk(b"IHDR", ihdr) + _chunk(b"IDAT", zlib.compress(scanlines)) + _chunk(b"IEND", b"")
+
+
+class MockModelAdapter(ModelAdapter):
+    """Deterministic test adapter supporting scripted outputs, streaming chunks, latency, and faults."""
+
+    provider = "mock"
+    supports_streaming = True
+    supports_prompt_caching = True
+
+    def __init__(
+        self,
+        model_id: str = "mock-deterministic-v1",
+        *,
+        simulated_latency_ms: float = 0.0,
+        scripted_responses: Optional[Sequence[object]] = None,
+        cost_per_call_usd: float = 0.001,
+        tokens_input: int = 240,
+        tokens_output: int = 36,
+    ) -> None:
+        self.model_id = model_id
+        self.simulated_latency_ms = max(0.0, simulated_latency_ms)
+        self._script: Deque[object] = deque(scripted_responses or ())
+        self.cost_per_call_usd = cost_per_call_usd
+        self.tokens_input = tokens_input
+        self.tokens_output = tokens_output
+        self.call_count = 0
+        self.last_context: Optional[InferenceContext] = None
+        self._prompt_cache: set[str] = set()
+
+    def queue_response(self, item: object) -> None:
+        """Queue an ActionProposal, JSON string, chunk list, or Exception."""
+        self._script.append(item)
+
+    async def propose_action(
+        self,
+        context: InferenceContext,
+        request_id: str,
+        cancellation_token: CancellationToken,
+    ) -> ModelResponse:
+        start_ns = monotonic_ns()
+        self.call_count += 1
+        self.last_context = context
+        cache_hit = context.system_instructions in self._prompt_cache
+        self._prompt_cache.add(context.system_instructions)
+
+        if self.simulated_latency_ms > 0:
+            await asyncio.sleep(self.simulated_latency_ms / 1000.0)
+
+        usage = ModelUsage(
+            tokens_input=self.tokens_input,
+            tokens_output=self.tokens_output,
+            cache_read_tokens=self.tokens_input // 2 if cache_hit else 0,
+            estimated_cost_usd=self.cost_per_call_usd * (0.6 if cache_hit else 1.0),
+            latency_ms=(monotonic_ns() - start_ns) / 1_000_000.0,
+            cancelled=cancellation_token.is_cancelled,
+        )
+
+        if not self._script:
+            proposal = ActionProposal(
+                request_id=request_id,
+                action=ActionType.WAIT,
+                screen_revision=context.screen_revision,
+                intent_revision=context.intent_revision,
+                target_description="Default mock wait",
+                advisory_risk=AdvisoryRisk.LOW,
+                wait_ms=10,
+            )
+            return ModelResponse(
+                request_id=request_id,
+                proposal=proposal,
+                usage=usage,
+                provider=self.provider,
+                model_id=self.model_id,
+                cache_hit=cache_hit,
+            )
+
+        item = self._script.popleft()
+        if isinstance(item, Exception):
+            raise item
+
+        if isinstance(item, ActionProposal):
+            # Re-bind request_id if caller left it blank/generic
+            bound = ActionProposal(
+                request_id=request_id,
+                action=item.action,
+                screen_revision=item.screen_revision,
+                intent_revision=item.intent_revision,
+                target_description=item.target_description,
+                advisory_risk=item.advisory_risk,
+                x=item.x,
+                y=item.y,
+                element_ref=item.element_ref,
+                text=item.text,
+                key=item.key,
+                keys=item.keys,
+                scroll_dx=item.scroll_dx,
+                scroll_dy=item.scroll_dy,
+                wait_ms=item.wait_ms,
+                target_window_id=item.target_window_id or context.frame_metadata.active_window_id,
+                created_monotonic_ns=monotonic_ns(),
+            )
+            return ModelResponse(
+                request_id=request_id,
+                proposal=bound,
+                usage=usage,
+                provider=self.provider,
+                model_id=self.model_id,
+                cache_hit=cache_hit,
+            )
+
+        if isinstance(item, (list, tuple)):
+            buf = StreamingActionBuffer()
+            for chunk in item:
+                buf.append(str(chunk))
+            proposal = buf.finalize(
+                request_id=request_id,
+                screen_revision=context.screen_revision,
+                intent_revision=context.intent_revision,
+                default_window_id=context.frame_metadata.active_window_id,
+            )
+            return ModelResponse(
+                request_id=request_id,
+                proposal=proposal,
+                usage=usage,
+                provider=self.provider,
+                model_id=self.model_id,
+                raw_output=buf.current_text(),
+                cache_hit=cache_hit,
+            )
+
+        raw = str(item)
+        proposal = parse_action_json(
+            raw,
+            request_id=request_id,
+            default_screen_revision=context.screen_revision,
+            default_intent_revision=context.intent_revision,
+            default_window_id=context.frame_metadata.active_window_id,
+        )
+        return ModelResponse(
+            request_id=request_id,
+            proposal=proposal,
+            usage=usage,
+            provider=self.provider,
+            model_id=self.model_id,
+            raw_output=raw,
+            cache_hit=cache_hit,
+        )
+
+
+class AnthropicMessagesAdapter(ModelAdapter):
+    """Real API-backed adapter for Anthropic Messages API (credentials from env only).
+
+    Uses stdlib `urllib` so no third-party HTTP dependency is required.
+    Supports prompt caching (`cache_control: ephemeral`) on static system instructions.
+    """
+
+    provider = "anthropic"
+    supports_streaming = False
+    supports_prompt_caching = True
+    API_URL = "https://api.anthropic.com/v1/messages"
+    API_VERSION = "2023-06-01"
+
+    def __init__(
+        self,
+        model_id: str = "claude-3-5-sonnet-20241022",
+        *,
+        api_key_env: str = "ANTHROPIC_API_KEY",
+        max_tokens: int = 256,
+        input_cost_per_mtok: float = 3.0,
+        output_cost_per_mtok: float = 15.0,
+        enable_prompt_caching: bool = True,
+        timeout_seconds: float = 15.0,
+    ) -> None:
+        self.model_id = model_id
+        self.api_key_env = api_key_env
+        self.max_tokens = max_tokens
+        self.input_cost_per_mtok = input_cost_per_mtok
+        self.output_cost_per_mtok = output_cost_per_mtok
+        self.enable_prompt_caching = enable_prompt_caching
+        self.timeout_seconds = timeout_seconds
+
+    def _get_api_key(self) -> str:
+        key = os.environ.get(self.api_key_env, "").strip()
+        if not key:
+            raise ModelError(
+                f"Missing API credentials: environment variable {self.api_key_env} is not set."
+            )
+        return key
+
+    def build_request_body(self, context: InferenceContext) -> dict[str, object]:
+        system_block: dict[str, object] = {"type": "text", "text": context.system_instructions}
+        if self.enable_prompt_caching:
+            system_block["cache_control"] = {"type": "ephemeral"}
+
+        user_content: list[dict[str, object]] = []
+        if context.image is not None:
+            png_bytes = _encode_png_rgb(context.image)
+            user_content.append(
+                {
+                    "type": "image",
+                    "source": {
+                        "type": "base64",
+                        "media_type": "image/png",
+                        "data": base64.b64encode(png_bytes).decode("ascii"),
+                    },
+                }
+            )
+        user_content.append(
+            {
+                "type": "text",
+                "text": json.dumps(context.to_prompt_payload()),
+            }
+        )
+        return {
+            "model": self.model_id,
+            "max_tokens": self.max_tokens,
+            "system": [system_block],
+            "messages": [{"role": "user", "content": user_content}],
+        }
+
+    def _post_json(self, body: dict[str, object], api_key: str) -> dict[str, object]:
+        req = urllib.request.Request(
+            self.API_URL,
+            data=json.dumps(body).encode("utf-8"),
+            headers={
+                "Content-Type": "application/json",
+                "x-api-key": api_key,
+                "anthropic-version": self.API_VERSION,
+            },
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=self.timeout_seconds) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            if exc.code == 429:
+                raise ModelRateLimitError(f"Anthropic rate limit (429): {exc.reason}") from exc
+            raise ModelError(f"Anthropic HTTP error {exc.code}: {exc.reason}") from exc
+        except urllib.error.URLError as exc:
+            raise ModelError(f"Anthropic network error: {exc.reason}") from exc
+
+    async def propose_action(
+        self,
+        context: InferenceContext,
+        request_id: str,
+        cancellation_token: CancellationToken,
+    ) -> ModelResponse:
+        api_key = self._get_api_key()
+        body = self.build_request_body(context)
+        start_ns = monotonic_ns()
+        loop = asyncio.get_running_loop()
+        raw_resp = await loop.run_in_executor(None, self._post_json, body, api_key)
+        latency_ms = (monotonic_ns() - start_ns) / 1_000_000.0
+
+        usage_obj = raw_resp.get("usage", {})
+        tokens_in = int(usage_obj.get("input_tokens", 0)) if isinstance(usage_obj, dict) else 0
+        tokens_out = int(usage_obj.get("output_tokens", 0)) if isinstance(usage_obj, dict) else 0
+        cache_read = (
+            int(usage_obj.get("cache_read_input_tokens", 0)) if isinstance(usage_obj, dict) else 0
+        )
+        cost = (tokens_in / 1_000_000.0) * self.input_cost_per_mtok + (
+            tokens_out / 1_000_000.0
+        ) * self.output_cost_per_mtok
+        usage = ModelUsage(
+            tokens_input=tokens_in,
+            tokens_output=tokens_out,
+            cache_read_tokens=cache_read,
+            estimated_cost_usd=cost,
+            latency_ms=latency_ms,
+            cancelled=cancellation_token.is_cancelled,
+        )
+
+        text_parts: list[str] = []
+        content = raw_resp.get("content", [])
+        if isinstance(content, list):
+            for block in content:
+                if isinstance(block, dict) and block.get("type") == "text":
+                    text_parts.append(str(block.get("text", "")))
+        raw_text = "\n".join(text_parts).strip()
+        proposal = parse_action_json(
+            raw_text,
+            request_id=request_id,
+            default_screen_revision=context.screen_revision,
+            default_intent_revision=context.intent_revision,
+            default_window_id=context.frame_metadata.active_window_id,
+        )
+        return ModelResponse(
+            request_id=request_id,
+            proposal=proposal,
+            usage=usage,
+            provider=self.provider,
+            model_id=self.model_id,
+            raw_output=raw_text,
+            cache_hit=cache_read > 0,
+        )
+
+
+@dataclass(frozen=True)
+class InferenceEngineConfig:
+    max_rps: float = 2.0
+    timeout_seconds: float = 5.0
+    max_retries: int = 1
+    retry_backoff_seconds: float = 0.05
+    per_task_budget_usd: float = 0.50
+    daily_budget_usd: float = 5.00
+
+
+class InferenceEngine:
+    """Rate-limited, budgeted, retry-capable inference orchestrator enforcing invalidation."""
+
+    def __init__(
+        self,
+        adapter: ModelAdapter,
+        *,
+        shared_state: SharedRuntimeState,
+        event_bus: EventBus,
+        metrics: MetricsCollector,
+        config: Optional[InferenceEngineConfig] = None,
+        clock_s: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self.adapter = adapter
+        self.state = shared_state
+        self.event_bus = event_bus
+        self.metrics = metrics
+        self.config = config or InferenceEngineConfig()
+        self._clock_s = clock_s
+        self._call_timestamps: Deque[float] = deque()
+
+    def _check_budget(self) -> None:
+        if self.state.spent_task_usd >= self.config.per_task_budget_usd:
+            raise BudgetExceededError(
+                f"Per-task budget exhausted (${self.state.spent_task_usd:.4f} >= "
+                f"${self.config.per_task_budget_usd:.4f})"
+            )
+        if self.state.spent_daily_usd >= self.config.daily_budget_usd:
+            raise BudgetExceededError(
+                f"Daily budget exhausted (${self.state.spent_daily_usd:.4f} >= "
+                f"${self.config.daily_budget_usd:.4f})"
+            )
+
+    def _check_rate_limit(self) -> None:
+        now = self._clock_s()
+        while self._call_timestamps and (now - self._call_timestamps[0]) >= 1.0:
+            self._call_timestamps.popleft()
+        if len(self._call_timestamps) >= max(1, int(self.config.max_rps)):
+            raise ModelRateLimitError(
+                f"Local inference rate limit reached ({self.config.max_rps} RPS)"
+            )
+        self._call_timestamps.append(now)
+
+    async def request_action(
+        self,
+        context: InferenceContext,
+        cts: Optional[CancellationTokenSource] = None,
+    ) -> Optional[ActionProposal]:
+        """Run one budgeted, retried inference call; discard stale or cancelled outputs."""
+        req_id = cts.request_id if cts else f"inf-{uuid.uuid4().hex[:10]}"
+        token_src = cts or CancellationTokenSource(
+            request_id=req_id,
+            intent_revision=context.intent_revision,
+            screen_revision=context.screen_revision,
+        )
+        self._check_budget()
+        self._check_rate_limit()
+        self.state.register_token(token_src)
+        last_error: Optional[Exception] = None
+
+        try:
+            for attempt in range(self.config.max_retries + 1):
+                if token_src.is_cancelled:
+                    self.metrics.inc("cancellations")
+                    return None
+                try:
+                    self.metrics.inc("model_calls")
+                    response = await asyncio.wait_for(
+                        self.adapter.propose_action(context, req_id, token_src.token),
+                        timeout=self.config.timeout_seconds,
+                    )
+                except asyncio.TimeoutError as exc:
+                    last_error = ModelTimeoutError(
+                        f"Inference {req_id} timed out after {self.config.timeout_seconds}s"
+                    )
+                    self.event_bus.emit(
+                        "inference_timeout",
+                        EventCategory.INFERENCE,
+                        severity=EventSeverity.WARNING,
+                        request_id=req_id,
+                        payload={"attempt": attempt + 1, "error": str(last_error)},
+                    )
+                    if attempt < self.config.max_retries and not token_src.is_cancelled:
+                        await asyncio.sleep(self.config.retry_backoff_seconds * (2**attempt))
+                        continue
+                    raise last_error from exc
+                except ActionSchemaError as exc:
+                    self.event_bus.emit(
+                        "inference_schema_error",
+                        EventCategory.INFERENCE,
+                        severity=EventSeverity.ERROR,
+                        request_id=req_id,
+                        payload={"error": str(exc)},
+                    )
+                    raise
+                except ModelError as exc:
+                    last_error = exc
+                    self.event_bus.emit(
+                        "inference_error",
+                        EventCategory.INFERENCE,
+                        severity=EventSeverity.ERROR,
+                        request_id=req_id,
+                        payload={"attempt": attempt + 1, "error": str(exc)},
+                    )
+                    if attempt < self.config.max_retries and not token_src.is_cancelled:
+                        await asyncio.sleep(self.config.retry_backoff_seconds * (2**attempt))
+                        continue
+                    raise
+
+                # Always account for tokens/cost even if cancelled (COST-05).
+                usage = response.usage
+                self.state.record_spend(usage.estimated_cost_usd)
+                self.metrics.record_usage(
+                    usage.tokens_input, usage.tokens_output, usage.estimated_cost_usd
+                )
+                self.metrics.record_latency("inference_ms", usage.latency_ms)
+
+                proposal = response.proposal
+                is_stale = (
+                    token_src.is_cancelled
+                    or proposal is None
+                    or proposal.intent_revision != self.state.intent_revision
+                    or self.state.paused
+                    or self.state.stopped
+                )
+                if is_stale:
+                    self.metrics.inc("stale_proposals_rejected")
+                    self.event_bus.emit(
+                        "stale_proposal_rejected",
+                        EventCategory.INFERENCE,
+                        severity=EventSeverity.WARNING,
+                        request_id=req_id,
+                        intent_revision=self.state.intent_revision,
+                        payload={
+                            "cancelled": token_src.is_cancelled,
+                            "cost_usd": usage.estimated_cost_usd,
+                            "tokens_in": usage.tokens_input,
+                            "tokens_out": usage.tokens_output,
+                        },
+                    )
+                    return None
+
+                self.event_bus.emit(
+                    "action_proposed",
+                    EventCategory.INFERENCE,
+                    request_id=req_id,
+                    intent_revision=proposal.intent_revision,
+                    screen_revision=proposal.screen_revision,
+                    payload={
+                        "action": proposal.action.value,
+                        "target": proposal.target_description,
+                        "latency_ms": round(usage.latency_ms, 2),
+                        "cost_usd": usage.estimated_cost_usd,
+                        "cache_hit": response.cache_hit,
+                    },
+                )
+                return proposal
+            if last_error is not None:
+                raise last_error
+            return None
+        finally:
+            self.state.release_token(req_id)

@@ -1,0 +1,46 @@
+# Secrets and local environment overrides
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Python virtual environments and caches
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+dist/
+build/
+htmlcov/
+.coverage
+
+# Local runtime state, databases, telemetry logs, and opt-in recordings
+*.sqlite
+*.sqlite3
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+data/
+logs/
+recordings/
+*.jsonl
+
+# Local speech models and downloaded weights
+models/
+vosk-model*/
+
+# Node / Dashboard build output
+dashboard/node_modules/
+dashboard/dist/
+
+# macOS and editors
+.DS_Store
+.vscode/
+.idea/
+*.swp

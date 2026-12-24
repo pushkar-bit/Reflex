@@ -1,0 +1,51 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 412" width="760" height="412" font-family="-apple-system, system-ui, sans-serif">
+<rect width="760" height="412" fill="#171b22" rx="10"/>
+<text x="20" y="30" fill="#e6ebf2" font-size="14" font-weight="600">First Correct Action p50 Latency — Sequential vs Concurrent (synthetic_mock, ms)</text>
+<rect x="20" y="42" width="12" height="10" fill="#64748b" rx="2"/><text x="38" y="51" fill="#cbd5e1" font-size="11">Sequential baseline</text>
+<rect x="160" y="42" width="12" height="10" fill="#0d9488" rx="2"/><text x="178" y="51" fill="#cbd5e1" font-size="11">Concurrent Reflex</text>
+<text x="213" y="85" fill="#cbd5e1" font-size="11" text-anchor="end">open_app</text>
+<rect x="225" y="70" width="390.3" height="10" fill="#64748b" rx="2"/>
+<text x="621.3" y="79" fill="#94a3b8" font-size="10">152.0 ms</text>
+<rect x="225" y="83" width="336.1" height="10" fill="#0d9488" rx="2"/>
+<text x="567.1" y="92" fill="#5eead4" font-size="10">130.9 ms</text>
+<text x="213" y="123" fill="#cbd5e1" font-size="11" text-anchor="end">moving_target</text>
+<rect x="225" y="108" width="447.7" height="10" fill="#64748b" rx="2"/>
+<text x="678.7" y="117" fill="#94a3b8" font-size="10">174.3 ms</text>
+<rect x="225" y="121" width="394.2" height="10" fill="#0d9488" rx="2"/>
+<text x="625.2" y="130" fill="#5eead4" font-size="10">153.5 ms</text>
+<text x="213" y="161" fill="#cbd5e1" font-size="11" text-anchor="end">ui_change_during_inference</text>
+<rect x="225" y="146" width="446.1" height="10" fill="#64748b" rx="2"/>
+<text x="677.1" y="155" fill="#94a3b8" font-size="10">173.7 ms</text>
+<rect x="225" y="159" width="395.4" height="10" fill="#0d9488" rx="2"/>
+<text x="626.4" y="168" fill="#5eead4" font-size="10">153.9 ms</text>
+<text x="213" y="199" fill="#cbd5e1" font-size="11" text-anchor="end">mid_sentence_correction</text>
+<rect x="225" y="184" width="460.0" height="10" fill="#64748b" rx="2"/>
+<text x="691.0" y="193" fill="#94a3b8" font-size="10">179.1 ms</text>
+<rect x="225" y="197" width="416.6" height="10" fill="#0d9488" rx="2"/>
+<text x="647.6" y="206" fill="#5eead4" font-size="10">162.2 ms</text>
+<text x="213" y="237" fill="#cbd5e1" font-size="11" text-anchor="end">manual_takeover</text>
+<rect x="225" y="222" width="382.3" height="10" fill="#64748b" rx="2"/>
+<text x="613.3" y="231" fill="#94a3b8" font-size="10">148.9 ms</text>
+<rect x="225" y="235" width="335.6" height="10" fill="#0d9488" rx="2"/>
+<text x="566.6" y="244" fill="#5eead4" font-size="10">130.7 ms</text>
+<text x="213" y="275" fill="#cbd5e1" font-size="11" text-anchor="end">point_and_speak</text>
+<rect x="225" y="260" width="351.5" height="10" fill="#64748b" rx="2"/>
+<text x="582.5" y="269" fill="#94a3b8" font-size="10">136.9 ms</text>
+<rect x="225" y="273" width="297.0" height="10" fill="#0d9488" rx="2"/>
+<text x="528.0" y="282" fill="#5eead4" font-size="10">115.7 ms</text>
+<text x="213" y="313" fill="#cbd5e1" font-size="11" text-anchor="end">rename_five_files</text>
+<rect x="225" y="298" width="210.4" height="10" fill="#64748b" rx="2"/>
+<text x="441.4" y="307" fill="#94a3b8" font-size="10">81.9 ms</text>
+<rect x="225" y="311" width="177.1" height="10" fill="#0d9488" rx="2"/>
+<text x="408.1" y="320" fill="#5eead4" font-size="10">68.9 ms</text>
+<text x="213" y="351" fill="#cbd5e1" font-size="11" text-anchor="end">repeat_recipe</text>
+<rect x="225" y="336" width="235.6" height="10" fill="#64748b" rx="2"/>
+<text x="466.6" y="345" fill="#94a3b8" font-size="10">91.7 ms</text>
+<rect x="225" y="349" width="54.5" height="10" fill="#0d9488" rx="2"/>
+<text x="285.5" y="358" fill="#5eead4" font-size="10">21.2 ms</text>
+<text x="213" y="389" fill="#cbd5e1" font-size="11" text-anchor="end">unexpected_dialog_recovery</text>
+<rect x="225" y="374" width="447.7" height="10" fill="#64748b" rx="2"/>
+<text x="678.7" y="383" fill="#94a3b8" font-size="10">174.3 ms</text>
+<rect x="225" y="387" width="394.4" height="10" fill="#0d9488" rx="2"/>
+<text x="625.4" y="396" fill="#5eead4" font-size="10">153.6 ms</text>
+</svg>

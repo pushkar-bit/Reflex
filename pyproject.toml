@@ -1,0 +1,75 @@
+[build-system]
+requires = ["setuptools>=58.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "project-reflex"
+version = "0.1.0"
+description = "Model-agnostic, real-time concurrent computer-use AI runtime for macOS."
+readme = "README.md"
+requires-python = ">=3.9"
+license = { text = "Proprietary" }
+dependencies = []
+
+[project.optional-dependencies]
+config = [
+    "PyYAML>=6.0",
+]
+perception = [
+    "mss>=9.0",
+    "numpy>=1.24",
+    "opencv-python-headless>=4.8",
+]
+voice = [
+    "sounddevice>=0.4.6",
+    "vosk>=0.3.45",
+]
+inference = [
+    "httpx>=0.27",
+    "pydantic>=2.7",
+]
+execution = [
+    "PyAutoGUI>=0.9.54",
+    "pyobjc-framework-ApplicationServices>=10.0; sys_platform == 'darwin'",
+    "pyobjc-framework-Quartz>=10.0; sys_platform == 'darwin'",
+]
+dashboard-api = [
+    "websockets>=12.0",
+]
+dev = [
+    "pytest>=8.0",
+    "pytest-asyncio>=0.23",
+    "mypy>=1.10",
+    "ruff>=0.4",
+    "PyYAML>=6.0",
+]
+all = [
+    "project-reflex[config,perception,voice,inference,execution,dashboard-api,dev]",
+]
+
+[project.scripts]
+reflex = "reflex.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+asyncio_mode = "auto"
+
+[tool.ruff]
+target-version = "py39"
+line-length = 100
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+
+[tool.mypy]
+python_version = "3.9"
+mypy_path = "src"
+packages = ["reflex"]
+strict = true
+warn_unused_ignores = true
+ignore_missing_imports = true

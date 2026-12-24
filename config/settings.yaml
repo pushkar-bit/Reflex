@@ -1,0 +1,68 @@
+# Project Reflex — Default Runtime Configuration
+# Non-secret defaults only. Secrets belong in environment variables / .env.
+
+runtime:
+  mode: dry_run              # dry_run | observe_only | live (live requires explicit activation)
+  target_fps: 30
+  max_inference_rps: 2.0
+  latest_frame_capacity: 1
+  action_channel_capacity: 8
+  intent_queue_capacity: 32
+  event_subscriber_capacity: 256
+  interrupt_target_ms: 100
+  validation_target_ms: 100
+  first_action_target_ms: 1000
+
+perception:
+  capture_backend: fake      # fake | mss (selected in Phase 2)
+  selected_display_index: 0
+  selected_window_title: null
+  change_threshold: 0.02
+  region_change_threshold: 0.05
+  downsample_width: 320
+  downsample_height: 180
+  coalesce_window_ms: 40
+
+voice:
+  enabled: false
+  stt_provider: mock         # mock | vosk
+  microphone_device: null
+  vosk_model_path: null
+  speech_end_silence_ms: 450
+  partial_debounce_ms: 120
+  resume_policy: revalidate_and_confirm
+
+inference:
+  provider: mock             # mock | anthropic | openai | gemini
+  model_id: mock-deterministic-v1
+  timeout_seconds: 15.0
+  max_retries: 2
+  enable_streaming: true
+  enable_prompt_caching: true
+  per_task_budget_usd: 0.50
+  daily_budget_usd: 5.00
+
+execution:
+  dry_run: true
+  require_explicit_live_activation: true
+  preview_delay_ms: 150
+  approval_timeout_seconds: 60.0
+  max_recovery_retries: 2
+
+overlay:
+  enabled: false
+  exclude_from_capture: true
+
+persistence:
+  sqlite_path: data/reflex.sqlite3
+  telemetry_jsonl_path: logs/events.jsonl
+  record_raw_screenshots: false
+  record_raw_audio: false
+  redact_sensitive_fields: true
+
+server:
+  host: 127.0.0.1
+  port: 8765
+  allowed_origins:
+    - http://localhost:5173
+    - http://127.0.0.1:5173

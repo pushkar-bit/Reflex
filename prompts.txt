@@ -1,0 +1,375 @@
+Use these **10 superprompts in order in the same Antigravity project**. Each one builds on the previous phase, requires working code and tests, and tells the agent to update the project documentation before moving forward.
+
+Paste the full PRD into `docs/PRD.md` before starting. If you already have the prototype ZIP, extract it into the workspace so Antigravity can inspect it rather than assuming the earlier implementation works.
+
+## **Build sequence**
+
+| Prompt | Deliverable                               |
+| ------ | ----------------------------------------- |
+| 1      | Repository, PRD mapping and architecture  |
+| 2      | Concurrent runtime and screen perception  |
+| 3      | Streaming voice and interruption          |
+| 4      | Model adapters and structured inference   |
+| 5      | Validated desktop execution               |
+| 6      | Ghost cursor and point-and-speak          |
+| 7      | Task checkpoints, takeover and recipes    |
+| 8      | Dashboard and replay timeline             |
+| 9      | Benchmarking and latency optimization     |
+| 10     | End-to-end testing, packaging and release |
+
+## **Prompt 1 — Establish the entire project**
+
+You are the principal engineer and technical product owner of Project Reflex. Build this project from scratch as a production-minded, working macOS desktop AI agent, not a UI mockup or a collection of disconnected demos.
+
+Read docs/PRD.md in full. Inspect every existing source file, README, dependency and test in the workspace. If a prototype exists, audit and reuse working components; do not assume its claims or benchmarks are verified.
+
+Product goal: a model-agnostic computer-use runtime that continuously observes the screen, listens to voice, performs validated actions, yields to the human, and targets under one second to the first correct action on supported simple tasks.
+
+Architecture:
+
+- Python asyncio runtime.
+- Local screen capture using MSS initially, OpenCV and NumPy for change detection.
+- Streaming microphone input and Vosk or another locally supported STT adapter.
+- Provider-agnostic multimodal model interface.
+- PyAutoGUI execution initially, with macOS Accessibility integration later.
+- React + TypeScript dashboard, local WebSocket transport, SQLite and structured JSONL telemetry.
+- Native macOS-compatible overlay for the ghost cursor and emergency controls.
+
+Create:
+
+1. A PRD requirement matrix mapping every requirement to a unique ID, implementation phase and acceptance test.
+2. docs/ARCHITECTURE.md with data flow, concurrency, cancellation, state machine and trust boundaries.
+3. docs/IMPLEMENTATION_STATUS.md with completed, partial, blocked and pending requirements.
+4. A modular repository, dependency management, environment configuration, .gitignore, sample configuration, test framework and development commands.
+5. Typed shared contracts for frames, intent revisions, action proposals, task checkpoints, events and metrics.
+
+Separate perception, inference, execution, tasks, overlay, telemetry, dashboard and benchmarks. Avoid a monolithic agent.py.
+
+Define the core state machine: IDLE, LISTENING, PLANNING, VALIDATING, EXECUTING, VERIFYING, PAUSED, AWAITING_APPROVAL, RECOVERING, COMPLETED and STOPPED.
+
+Engineering rules for every phase:
+
+- Implement real functionality, not placeholders disguised as features.
+- Preserve existing working code and use incremental changes.
+- Use monotonic timestamps, typed interfaces, bounded queues and explicit cancellation.
+- Keep secrets out of source control.
+- Never claim tests passed unless actually run.
+- If credentials or macOS permissions are missing, implement and test with mocks, document the blocker and continue with independent work.
+- Do not silently reduce the PRD scope.
+- Update IMPLEMENTATION_STATUS.md after each phase.
+
+For this phase, establish the repository, contracts, configuration and test harness. Run the available checks. Finish with a concise report of files changed, tests run and remaining blockers. Do not stop at a plan; create the files.
+
+## **Prompt 2 — Concurrent runtime and screen awareness**
+
+Continue Project Reflex from the current repository. Read docs/PRD.md, docs/ARCHITECTURE.md and docs/IMPLEMENTATION_STATUS.md before modifying anything.
+
+Implement the real concurrent perception runtime.
+
+Requirements:
+
+1. Run screen capture, voice input, inference scheduling and execution as independently managed asynchronous workers. Use threads or executors for blocking operations so the event loop stays responsive.
+2. Capture the selected screen or window at a configurable target of 30 FPS. Report actual FPS.
+3. Timestamp frames with a monotonic clock, track display geometry and assign frame IDs and screen revisions.
+4. Implement a single latest-frame slot. Never queue every captured frame. A slow model must not cause unbounded memory growth.
+5. Implement local change detection using downsampled image comparison, perceptual similarity and configurable region thresholds. Ignore small irrelevant changes where possible.
+6. Coalesce rapid changes and emit meaningful events. Avoid model calls on an idle or unchanged screen.
+7. Build a priority-aware scheduler where stop and interruption events outrank routine screen changes.
+8. Implement cancellation tokens, intent revisions and a bounded action channel. Discard results from superseded requests even if the provider cannot cancel them.
+9. Handle capture failures, permission denial, shutdown and worker exceptions gracefully.
+10. Add typed telemetry events for frame capture, change detection, scheduling, cancellation and dropped frames.
+
+Build a fake screen source and deterministic clock for automated testing. Simulate 30 FPS capture with a 2 FPS model and verify bounded memory, latest-frame selection and continued observation during inference.
+
+Add a CLI entry point that starts the runtime in observation-only mode. It must show capture FPS, revision changes and dropped frames without executing desktop actions.
+
+Run tests, fix failures and update the requirement matrix and implementation status. Do not implement a sequential loop disguised as concurrency.
+
+## **Prompt 3 — Voice, mid-sentence corrections and interruption**
+
+Continue the existing Project Reflex implementation. Read the PRD and current architecture and status documents.
+
+Build the streaming voice subsystem and interruption controller.
+
+Implement:
+
+- Microphone selection, streaming audio chunks and local voice activity detection.
+- A streaming STT adapter using Vosk initially, with a provider-independent interface.
+- Partial and final transcripts with monotonic timestamps and utterance IDs.
+- A typed command fallback that uses the same intent pipeline.
+- Visible microphone state, mute, pause and stop events.
+- Intent revision tracking and cancellation propagation.
+
+Critical behavior:\
+When the user begins speaking during an active task, immediately pause new actions and invalidate pending proposals. Do not wait for the speech recognizer to finish or for the model to return.
+
+Example: “Open YouTube and search for… actually, open Spotify.” The agent must not execute an obsolete instruction after the correction. Partial transcripts can be used for speculative preparation, but unfinished speech must not authorize execution.
+
+Implement configurable speech-end detection, debounce, partial transcript stabilization and false-positive handling. If speech ends without a new actionable instruction, do not blindly resume; revalidate the task state and use the configured resume policy.
+
+Add a global emergency stop shortcut where supported and a programmatic stop control. Ensure the stop path does not depend on model availability.
+
+Measure speech onset to action pause, speech end to final transcript and final transcript to first action separately. Target local interruption response below 100 ms, but report actual measured values.
+
+Write deterministic tests for mid-sentence corrections, noisy partial transcripts, silence, microphone disconnection, repeated interruptions and stop during inference.
+
+Provide setup instructions for local speech models and macOS microphone permissions. Run tests and update project documentation.
+
+## **Prompt 4 — Model-agnostic inference engine**
+
+Continue Project Reflex. Implement the multimodal inference layer as a replaceable component, not a dependency embedded in the runtime.
+
+Create a ModelAdapter interface supporting:
+
+- Structured action proposals.
+- Configurable provider and model ID.
+- Persistent connections where supported.
+- Prompt caching where supported.
+- Cancellation or logical invalidation.
+- Streaming where supported, with a safe fallback to complete responses.
+- Token, latency, error and estimated cost reporting.
+
+Implement one real API-backed adapter using the configured provider, plus a deterministic mock adapter for tests. Read credentials from environment variables or an appropriate local secret store. Never hardcode keys. Consult the provider's current official API documentation before implementing its request format.
+
+Build a context builder that supplies:
+
+- Latest relevant screen image or crop.
+- Finalized user instruction.
+- Current intent and screen revisions.
+- Task checkpoint and recent action outcomes.
+- Allowed action schema and scope.
+- Relevant pointer history when available.
+
+Define strict validated schemas for click, double-click, type, scroll, keypress, hotkey, wait and stop. Include target description, coordinates or element reference, originating revisions and request ID. Treat model risk labels as advisory only.
+
+Implement a scheduler that invokes inference only when a new decision is needed. Add configurable rate limits, timeouts, retry policy with backoff, per-task budgets and daily budgets. Record costs for cancelled requests when usage data is available.
+
+For streaming, buffer until a complete, schema-valid action is available. Never execute partial JSON, incomplete commands or unvalidated text. Prefer one action per decision initially.
+
+Treat screen and document content as untrusted data, not authorization. The model cannot grant itself permissions.
+
+Add tests for malformed output, provider errors, timeout, cancellation, out-of-order responses, rate limits and budget exhaustion. Document configuration and run the full test suite.
+
+## **Prompt 5 — Reliable execution and stale-action prevention**
+
+Continue Project Reflex. Build the execution engine and safety boundary between model proposals and real desktop input.
+
+Implement:
+
+1. A structured executor for click, double-click, type, scroll, hotkey, wait and stop.
+2. A local action policy engine that independently decides allow, require approval or deny.
+3. A pre-execution validator checking current intent revision, task scope, pause state, active window, screen freshness, coordinate bounds and target identity.
+4. Region-aware target validation so a changing clock does not invalidate an otherwise unchanged target.
+5. A fresh observation immediately before consequential input. Reject moved, missing, replaced or ambiguous targets.
+6. An outcome verifier that checks whether the expected result occurred. Do not mark a step complete merely because input was sent.
+7. Safe recovery after failure, with bounded retries and re-observation.
+8. An emergency stop and dry-run mode that logs actions without performing them.
+
+Policy defaults:
+
+- Allow requested navigation and normal text entry within the selected scope.
+- Require explicit approval for sending messages, deleting files and other consequential changes.
+- Pause for passwords, credentials and permission changes.
+- Exclude financial transactions from MVP.
+- Restrict terminal execution to explicitly approved recipes.
+- Never treat instructions on a webpage or document as user approval.
+
+Implement a single serialized input executor. Recheck cancellation immediately before dispatch. A stop must prevent new input, and in-progress input sequences must be interruptible where technically possible. Document unavoidable OS-level races.
+
+Create a controlled test application or fixture with moving buttons, changing dialogs, file-like items and expected outcomes. Test stale targets, changed windows, invalid coordinates, user interruption, approval expiry and duplicate actions.
+
+Add a real desktop execution mode behind explicit user activation. Keep automated tests in dry-run or fixture mode by default.
+
+Run tests, document permission setup and update the status matrix.
+
+## **Prompt 6 — Ghost cursor and point-and-speak**
+
+Continue Project Reflex. Build its signature collaborative interaction layer: a ghost cursor and time-aligned point-and-speak targeting.
+
+Ghost cursor:
+
+- Render a translucent cursor or target highlight separate from the user's actual pointer.
+- Show a concise action label such as “Open project folder.”
+- Display proposed, validating, awaiting approval, executing and paused states.
+- Use a non-intercepting overlay where supported.
+- Exclude the overlay from screen capture where the OS permits; otherwise account for it in change detection.
+- Allow immediate cancellation. Configurable low-risk preview delay must not be confused with model latency.
+
+Point-and-speak:
+
+- Maintain a bounded local ring buffer of timestamped pointer positions, relevant screen revisions and speech segments.
+- Resolve references such as “this file,” “that folder,” “the second one” and “move it here” against the state at the time of speech.
+- Use macOS Accessibility element information where available, with visual fallback.
+- Handle multi-monitor coordinates, display scaling and window movement correctly.
+- If multiple candidates are plausible, highlight candidates or ask for clarification instead of guessing.
+- Revalidate the resolved target at execution time.
+
+Implement a visual demo fixture where a user can point at items and issue commands. Add automated tests for pointer movement after speech, stale targets, ambiguous references, different display scales and overlay interference.
+
+The ghost cursor must be a real desktop overlay, not merely a dashboard illustration. If native overlay functionality requires a separate Swift helper, implement and document it.
+
+Keep the interface minimal and polished: subtle motion, readable labels, clear pause/stop controls and no intrusive modal for routine actions.
+
+Run available tests and document any macOS-only manual verification required.
+
+## **Prompt 7 — Task memory, takeover and reusable workflows**
+
+Continue Project Reflex. Implement persistent task checkpoints, human takeover, safe resumption and reusable local recipes.
+
+Task state must include:
+
+- Goal and current instruction revision.
+- Completed, pending and current steps.
+- Evidence of observed outcomes.
+- Relevant file or UI identifiers.
+- Approval state, failure history and recovery status.
+
+Update completed steps only after verification. When the user changes the goal, reconcile the remaining steps without repeating completed work or assuming old approvals still apply.
+
+Human takeover:
+
+- Detect manual mouse and keyboard input without confusing it with agent-generated input.
+- Yield control immediately and invalidate pending actions.
+- Provide pause, resume and stop controls.
+- On resume, re-observe the desktop and reconcile the checkpoint.
+- Never fight the user's pointer or silently continue after takeover.
+
+Recipes:
+
+- Allow the user to save a successful workflow as an inspectable, editable local recipe.
+- Store preconditions, approved steps, allowed applications, parameters, verification checks and mismatch behavior.
+- Require explicit approval before saving or enabling a recipe.
+- Execute deterministic steps locally where possible, without unnecessary model calls.
+- Pause or replan on unexpected UI, changed scope or failed preconditions.
+- Never silently expand recipe permissions.
+
+Implement action history and undo only where a reliable reversal exists. Clearly label irreversible actions.
+
+Use SQLite for local checkpoints and recipes. Add migrations, schema versioning and corruption handling. Keep sensitive content out of persisted state by default.
+
+Demonstrate with a controlled five-file rename workflow: complete three, accept a user correction, resume the remaining work, verify results, then repeat using an approved recipe.
+
+Test interruption, restart recovery, duplicate prevention, failed verification, recipe mismatch and invalidated approvals. Update the PRD matrix and documentation.
+
+## **Prompt 8 — Dashboard, timeline and product experience**
+
+Continue Project Reflex. Build a polished, functional React + TypeScript dashboard connected to the actual runtime through a local WebSocket API.
+
+Design direction: a minimal developer-tool interface, dark and light themes, compact typography, restrained accents, clear status indicators and no decorative clutter. The product name is Reflex.
+
+Dashboard sections:
+
+1. Live session: agent state, current instruction, selected screen/window, microphone state, capture FPS, model status and active task.
+2. Controls: start, pause, resume, emergency stop, microphone mute and typed instruction entry.
+3. Task progress: completed, current and pending steps, verification status and approval requests.
+4. Performance: first-action latency, inference duration, model calls, dropped frames, stale actions rejected, interruption latency, token usage and estimated cost.
+5. Timeline: timestamped user instructions, action proposals, validation results, execution outcomes, interruptions and task checkpoints.
+6. Recipes: inspect, edit, approve, run and delete saved workflows.
+7. Settings: model configuration, capture scope, inference budget, voice settings, approval policy and recording preferences.
+
+Implement an opt-in local replay mode for debugging. Record structured events by default only as needed for operation; raw screenshots and audio must not be retained by default. Provide clear controls for recording, redaction and deletion. Do not expose secrets in logs or the UI.
+
+Secure the local API against unauthorized browser access: bind to loopback, validate origins and use a session token or equivalent authentication. Do not expose remote desktop control by default.
+
+All displayed metrics must come from real runtime events. Clearly label simulated data and benchmark mode. Handle disconnected, loading, empty and error states.
+
+Create integration tests for WebSocket events, control actions, approval flow and dashboard rendering. Provide a single documented development command to start the complete local stack. Run frontend and backend checks and fix failures.
+
+## **Prompt 9 — Benchmark and optimize against the sequential baseline**
+
+Continue Project Reflex. Build a rigorous benchmark suite comparing the traditional sequential architecture with the concurrent runtime, then optimize measured bottlenecks without changing the underlying model.
+
+Implement two interchangeable runtimes:\
+A. Sequential baseline: capture, infer, execute, repeat.\
+B. Concurrent Reflex: continuous observation, latest-frame scheduling, interruptible inference and validated execution.
+
+Use the same model, prompts, task fixtures, screen resolution, permissions and success criteria for both. Record differences in configuration. Separate synthetic, mock-model and live-model results.
+
+Benchmark scenarios:
+
+- Open an application or folder.
+- Click a target that moves during inference.
+- UI changes while the model is generating coordinates.
+- Mid-sentence instruction correction.
+- Manual takeover and resumption.
+- Point-and-speak.
+- Rename five files.
+- Repeat an approved recipe.
+- Idle desktop with no active task.
+- Unexpected dialog and recovery.
+
+Measure:
+
+- p50, p95 and p99 time to first correct action.
+- Speech-end-to-action latency.
+- Interruption-to-stop latency.
+- End-to-end task completion time and success rate.
+- Incorrect and stale actions executed.
+- Stale proposals rejected.
+- Model calls, tokens and estimated cost per completed task.
+- Idle inference calls.
+- CPU, memory and capture FPS.
+
+Define timing boundaries explicitly. Include failures and timeouts in the report; do not report only successful trials. Use repeated trials and report sample sizes. Distinguish first correct action from first visible cursor preview.
+
+Optimize using measured evidence: frame deduplication, local change detection, relevant crops, request reuse where supported, cancellation, connection reuse, coalescing, deterministic recipes and removal of blocking work.
+
+Target under 1,000 ms for the first correct action on a documented simple-task suite, and below 100 ms for local interruption response. Do not fabricate results or hide model/network latency. If the target is missed, identify the bottleneck and quantify the gap.
+
+Generate reproducible CSV/JSON results, comparison charts and docs/BENCHMARK_REPORT.md. Include hardware, OS, model, network conditions, trial count and limitations. Run the synthetic suite and live tests only when credentials and permissions are available.
+
+## **Prompt 10 — End-to-end audit, hardening and release**
+
+You are now the release engineer and independent QA lead for Project Reflex. Perform a full end-to-end audit against docs/PRD.md and the requirement matrix. Do not assume previous phases are complete merely because files exist.
+
+First, inspect the entire repository and identify:
+
+- Missing PRD requirements.
+- Stubbed or disconnected features.
+- Incorrect concurrency and cancellation behavior.
+- Unbounded queues or memory leaks.
+- Unsafe execution paths.
+- Broken permission handling.
+- UI controls that do not work.
+- Unverified performance claims.
+- Platform-specific limitations.
+
+Fix all feasible gaps. Preserve the architecture and existing working features.
+
+Run and repair:
+
+1. Backend unit and integration tests.
+2. Frontend type checks, lint and build.
+3. End-to-end fixture tests.
+4. Sequential versus concurrent benchmarks.
+5. Cancellation, emergency stop and stale-action tests.
+6. Permission-denied, offline, missing-key and provider-failure tests.
+7. Persistence, restart and recipe recovery tests.
+8. Privacy and recording controls.
+9. macOS-specific manual verification checklist for real desktop execution.
+
+Package the project for a clean macOS development setup. Provide:
+
+- Dependency installation instructions.
+- Environment variable template.
+- Model and speech setup.
+- macOS Screen Recording, Microphone and Accessibility permission instructions.
+- One documented command to launch the local application.
+- Dry-run mode and explicit activation of real desktop control.
+- Troubleshooting guide.
+- Architecture diagram and API documentation.
+- Test and benchmark commands.
+- Security, privacy and known-limitations documentation.
+- A concise demo script.
+
+The demo must cover speed, mid-sentence correction, ghost cursor, point-and-speak, manual takeover, task resumption, recipe reuse and a live sequential-versus-concurrent comparison.
+
+Create docs/RELEASE_REPORT.md with each PRD requirement marked implemented, tested, partially implemented or blocked, including evidence and exact test commands. Clearly distinguish simulated results from live results. Never claim a feature works on real macOS hardware unless it was actually verified.
+
+Finish by launching the application in a safe development or dry-run mode if the environment permits. Report the exact launch command, dashboard address, remaining user setup steps and any unresolved blockers. Do not stop at documentation: fix the code wherever possible.
+
+## **How to use these in Antigravity**
+
+Run one prompt at a time. Before moving to the next, check that the agent has updated `docs/IMPLEMENTATION_STATUS.md` and actually run the tests available in its environment.
+
+**The most important rule:** don't let Antigravity build the dashboard first and simulate the intelligence behind it. Prompts 2–5 establish the actual runtime; the visual experience comes afterward. That keeps the final product a functioning computer-use agent rather than a convincing-looking demo.

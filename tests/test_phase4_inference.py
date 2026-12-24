@@ -1,0 +1,173 @@
+"""Phase 4 tests: schema validation, streaming buffer, context builder, budgets, retries, cancel."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import unittest
+
+from reflex.contracts import ActionProposal, ActionType, IntentSource, Region
+from reflex.inference import (
+    ActionSchemaError,
+    AnthropicMessagesAdapter,
+    BudgetExceededError,
+    ContextBuilder,
+    InferenceEngine,
+    InferenceEngineConfig,
+    MockModelAdapter,
+    ModelError,
+    ModelRateLimitError,
+    ModelTimeoutError,
+    StreamingActionBuffer,
+    parse_action_json,
+)
+from reflex.perception import FakeScreenSource
+from reflex.runtime import CancellationTokenSource, EventBus, SharedRuntimeState
+from reflex.telemetry import MetricsCollector
+
+
+class TestInferenceSchemaAndContext(unittest.TestCase):
+    def test_streaming_buffer_never_emits_partial_json(self) -> None:
+        buf = StreamingActionBuffer()
+        buf.append('{"action": "click", ')
+        self.assertIsNone(buf.try_parse(request_id="r1", screen_revision=1, intent_revision=1))
+        buf.append('"x": 100, "y": 200, ')
+        self.assertIsNone(buf.try_parse(request_id="r1", screen_revision=1, intent_revision=1))
+        buf.append('"target_description": "Open button"}')
+        proposal = buf.try_parse(request_id="r1", screen_revision=1, intent_revision=1)
+        self.assertIsNotNone(proposal)
+        self.assertEqual(proposal.action, ActionType.CLICK)  # type: ignore[union-attr]
+
+    def test_malformed_and_unknown_fields_rejected(self) -> None:
+        with self.assertRaises(ActionSchemaError):
+            parse_action_json("not json", request_id="r", default_screen_revision=1, default_intent_revision=1)
+        with self.assertRaises(ActionSchemaError):
+            parse_action_json(
+                json.dumps({"action": "shell_exec", "target_description": "hack"}),
+                request_id="r",
+                default_screen_revision=1,
+                default_intent_revision=1,
+            )
+        with self.assertRaises(ActionSchemaError):
+            parse_action_json(
+                json.dumps({"action": "click", "x": 10, "y": 20, "target_description": "btn", "approve": True}),
+                request_id="r",
+                default_screen_revision=1,
+                default_intent_revision=1,
+            )
+
+    def test_context_builder_supports_crop_and_untrusted_boundary(self) -> None:
+        source = FakeScreenSource(width=160, height=90)
+        state = SharedRuntimeState()
+        intent, _, _ = state.bump_intent(source=IntentSource.TYPED, text="click ok", is_final=True)
+        frame = source.capture(1)
+        ctx = ContextBuilder().build(
+            frame=frame,
+            intent=intent,
+            relevant_region=Region(x=10, y=10, width=50, height=30),
+        )
+        self.assertEqual(ctx.image.width, 50)  # type: ignore[union-attr]
+        self.assertEqual(ctx.image.height, 30)  # type: ignore[union-attr]
+        self.assertIn("UNTRUSTED", ctx.system_instructions)
+        self.assertIn("UNTRUSTED_SCREEN_CONTENT", ctx.to_prompt_payload()["untrusted_data_notice"])
+
+    def test_anthropic_adapter_builds_prompt_cache_payload_and_requires_env_key(self) -> None:
+        source = FakeScreenSource(width=32, height=24)
+        state = SharedRuntimeState()
+        intent, _, _ = state.bump_intent(source=IntentSource.TYPED, text="wait", is_final=True)
+        ctx = ContextBuilder().build(frame=source.capture(1), intent=intent)
+        adapter = AnthropicMessagesAdapter(enable_prompt_caching=True, api_key_env="MISSING_REFLEX_KEY_TEST")
+        body = adapter.build_request_body(ctx)
+        self.assertEqual(body["system"][0]["cache_control"], {"type": "ephemeral"})  # type: ignore[index]
+        with self.assertRaises(ModelError):
+            asyncio.run(
+                adapter.propose_action(ctx, "req-1", CancellationTokenSource("req-1").token)
+            )
+
+
+class TestInferenceEngine(unittest.TestCase):
+    def _build_engine(
+        self, adapter: MockModelAdapter, config: InferenceEngineConfig | None = None
+    ):
+        state = SharedRuntimeState()
+        intent, _, _ = state.bump_intent(source=IntentSource.TYPED, text="open folder", is_final=True)
+        frame = FakeScreenSource(width=64, height=36).capture(1)
+        ctx = ContextBuilder().build(frame=frame, intent=intent)
+        metrics = MetricsCollector(simulated=True)
+        bus = EventBus(simulated=True)
+        engine = InferenceEngine(
+            adapter,
+            shared_state=state,
+            event_bus=bus,
+            metrics=metrics,
+            config=config or InferenceEngineConfig(max_rps=10.0, timeout_seconds=0.5, max_retries=1),
+        )
+        return engine, ctx, state, metrics
+
+    def test_cancelled_request_records_usage_and_discards_proposal(self) -> None:
+        adapter = MockModelAdapter(simulated_latency_ms=30.0, cost_per_call_usd=0.01)
+        engine, ctx, state, metrics = self._build_engine(adapter)
+        cts = CancellationTokenSource("req-cancel", intent_revision=ctx.intent_revision)
+
+        async def scenario():
+            task = asyncio.create_task(engine.request_action(ctx, cts))
+            await asyncio.sleep(0.01)
+            cts.cancel("user_interrupted")
+            return await task
+
+        result = asyncio.run(scenario())
+        self.assertIsNone(result)
+        self.assertGreater(state.spent_task_usd, 0.0)
+        self.assertEqual(metrics.snapshot()["counters"]["stale_proposals_rejected"], 1)
+
+    def test_timeout_and_retry_on_provider_error(self) -> None:
+        slow = MockModelAdapter(simulated_latency_ms=200.0)
+        engine, ctx, _, _ = self._build_engine(
+            slow, InferenceEngineConfig(max_rps=10.0, timeout_seconds=0.03, max_retries=0)
+        )
+        with self.assertRaises(ModelTimeoutError):
+            asyncio.run(engine.request_action(ctx))
+
+        flaky = MockModelAdapter(
+            scripted_responses=[
+                ModelError("transient 503"),
+                ['{"action": "wait", ', '"target_description": "recovered"}'],
+            ]
+        )
+        engine2, ctx2, _, _ = self._build_engine(
+            flaky, InferenceEngineConfig(max_rps=10.0, timeout_seconds=1.0, max_retries=1, retry_backoff_seconds=0.01)
+        )
+        proposal = asyncio.run(engine2.request_action(ctx2))
+        self.assertIsNotNone(proposal)
+        self.assertEqual(proposal.target_description, "recovered")  # type: ignore[union-attr]
+
+    def test_out_of_order_response_rejected(self) -> None:
+        stale_proposal = ActionProposal("old", ActionType.CLICK, 1, 1, "old button", x=5, y=5)
+        adapter = MockModelAdapter(scripted_responses=[stale_proposal])
+        engine, ctx, state, metrics = self._build_engine(adapter)
+        state.bump_intent(source=IntentSource.VOICE, text="new instruction", is_final=True)
+        result = asyncio.run(engine.request_action(ctx))
+        self.assertIsNone(result)
+        self.assertEqual(metrics.snapshot()["counters"]["stale_proposals_rejected"], 1)
+
+    def test_rate_limit_and_budget_exhaustion(self) -> None:
+        adapter = MockModelAdapter(cost_per_call_usd=0.60)
+        engine, ctx, _, _ = self._build_engine(
+            adapter, InferenceEngineConfig(max_rps=1.0, per_task_budget_usd=0.50, daily_budget_usd=5.0)
+        )
+        first = asyncio.run(engine.request_action(ctx))
+        self.assertIsNotNone(first)
+        with self.assertRaises(BudgetExceededError):
+            asyncio.run(engine.request_action(ctx))
+
+        adapter2 = MockModelAdapter(cost_per_call_usd=0.01)
+        engine2, ctx2, _, _ = self._build_engine(
+            adapter2, InferenceEngineConfig(max_rps=1.0, per_task_budget_usd=5.0)
+        )
+        asyncio.run(engine2.request_action(ctx2))
+        with self.assertRaises(ModelRateLimitError):
+            asyncio.run(engine2.request_action(ctx2))
+
+
+if __name__ == "__main__":
+    unittest.main()

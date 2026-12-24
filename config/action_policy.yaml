@@ -1,0 +1,138 @@
+# Project Reflex — Default Local Action Policy
+# Model-provided risk labels are advisory only. This local policy is authoritative.
+# Decisions: allow | require_approval | pause_for_user | deny
+
+version: 1
+default_decision: require_approval
+
+rules:
+  - id: allow_navigation_in_scope
+    category: navigation
+    description: Allow navigation, scrolling, and inspection within the selected scope.
+    decision: allow
+    actions:
+      - scroll
+      - wait
+      - stop
+    require_in_scope: true
+
+  - id: allow_pointer_interaction_in_scope
+    category: ui_interaction
+    description: Allow requested clicks and double-clicks within the selected scope when target is fresh.
+    decision: allow
+    actions:
+      - click
+      - double_click
+    require_in_scope: true
+
+  - id: allow_normal_typing_in_scope
+    category: text_entry
+    description: Allow typing into normal non-sensitive fields within the active task scope.
+    decision: allow
+    actions:
+      - type
+      - keypress
+    require_in_scope: true
+
+  - id: allow_safe_hotkeys_in_scope
+    category: hotkey
+    description: Allow non-destructive navigation hotkeys within scope; consequential hotkeys require approval.
+    decision: allow
+    actions:
+      - hotkey
+    require_in_scope: true
+
+  - id: approve_send_message
+    category: send_message
+    description: Require explicit user confirmation before sending messages or emails.
+    decision: require_approval
+    actions:
+      - click
+      - keypress
+      - hotkey
+    keywords:
+      - send
+      - submit email
+      - post message
+      - reply
+
+  - id: approve_delete_files
+    category: delete_files
+    description: Require explicit user confirmation before deleting files or folders.
+    decision: require_approval
+    actions:
+      - click
+      - keypress
+      - hotkey
+    keywords:
+      - delete
+      - remove
+      - move to trash
+      - empty trash
+
+  - id: pause_credentials
+    category: credentials
+    description: Pause immediately for passwords, API keys, OTPs, or sensitive credentials.
+    decision: pause_for_user
+    actions:
+      - type
+      - paste
+      - click
+    keywords:
+      - password
+      - passcode
+      - secret
+      - api key
+      - token
+      - credential
+      - otp
+      - 2fa
+
+  - id: pause_system_permissions
+    category: system_permissions
+    description: Require manual user action for OS permission or security setting changes.
+    decision: pause_for_user
+    actions:
+      - click
+      - type
+      - hotkey
+    keywords:
+      - system settings
+      - privacy
+      - accessibility permission
+      - screen recording
+      - microphone permission
+      - keychain
+
+  - id: deny_financial_transactions
+    category: financial_transaction
+    description: Financial transactions, purchases, and money transfers are excluded from MVP.
+    decision: deny
+    actions:
+      - click
+      - double_click
+      - type
+      - keypress
+      - hotkey
+    keywords:
+      - purchase
+      - checkout
+      - buy now
+      - pay now
+      - wire transfer
+      - bank transfer
+
+  - id: restrict_terminal_to_recipes
+    category: terminal_command
+    description: Restrict terminal command execution to explicitly approved recipes.
+    decision: require_approval
+    actions:
+      - type
+      - keypress
+      - hotkey
+    allowed_only_in_recipe: true
+    keywords:
+      - terminal
+      - shell
+      - sudo
+      - rm -rf
