@@ -269,7 +269,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             model_id = args.model or (
                 "gemini-2.5-flash"
                 if provider == "gemini"
-                else "qwen3-vl:8b"
+                else "qwen3-vl:8b-instruct"
                 if provider == "ollama"
                 else settings.inference.model_id
             )

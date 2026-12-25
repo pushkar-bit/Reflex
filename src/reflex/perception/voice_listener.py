@@ -275,8 +275,45 @@ def list_microphones() -> list[dict[str, object]]:
     return devices
 
 
+def resample_pcm16_mono(pcm16: bytes, src_rate: int, dst_rate: int) -> bytes:
+    """Resample mono 16-bit PCM bytes from `src_rate` to `dst_rate` using pure stdlib."""
+    if src_rate <= 0 or dst_rate <= 0 or src_rate == dst_rate:
+        return pcm16
+    count = len(pcm16) // 2
+    if count == 0:
+        return b""
+    samples = struct.unpack(f"<{count}h", pcm16[: count * 2])
+    if src_rate % dst_rate == 0:
+        step = src_rate // dst_rate
+        # Box-filter decimation avoids aliasing for exact integer ratios (e.g. 48000 -> 16000).
+        out = [
+            sum(samples[i : i + step]) // min(step, count - i)
+            for i in range(0, count, step)
+            if i + step <= count
+        ]
+        return struct.pack(f"<{len(out)}h", *out)
+    out_len = max(1, int(round(count * dst_rate / src_rate)))
+    ratio = src_rate / float(dst_rate)
+    out_samples: list[int] = []
+    for i in range(out_len):
+        pos = i * ratio
+        idx = int(pos)
+        if idx + 1 < count:
+            frac = pos - idx
+            val = int(round(samples[idx] * (1.0 - frac) + samples[idx + 1] * frac))
+        else:
+            val = samples[min(idx, count - 1)]
+        out_samples.append(max(-32768, min(32767, val)))
+    return struct.pack(f"<{len(out_samples)}h", *out_samples)
+
+
 class SoundDeviceChunkReader:
-    """Real sounddevice wrapper raising clear errors on permission denial or disconnect."""
+    """Real sounddevice wrapper raising clear errors on permission denial or disconnect.
+
+    Automatically falls back to the input device's native sample rate (e.g. 48 kHz on
+    macOS MacBook Pro Microphone) and resamples down to `sample_rate` (16 kHz) when
+    CoreAudio/PortAudio rejects 16 kHz directly (`PaErrorCode -9986`).
+    """
 
     def __init__(
         self,
@@ -288,8 +325,25 @@ class SoundDeviceChunkReader:
         self.device = device
         self.sample_rate = sample_rate
         self.chunk_frames = chunk_frames
+        self._capture_rate = sample_rate
+        self._capture_frames = chunk_frames
         self._clock_ns = clock_ns
         self._stream: Optional[object] = None
+
+    @property
+    def capture_rate(self) -> int:
+        return self._capture_rate
+
+    def _open_stream(self, sd: object, rate: int, frames: int) -> object:
+        stream = getattr(sd, "RawInputStream")(
+            samplerate=rate,
+            blocksize=frames,
+            device=self.device,
+            channels=1,
+            dtype="int16",
+        )
+        getattr(stream, "start")()
+        return stream
 
     def open(self) -> None:
         try:
@@ -299,33 +353,51 @@ class SoundDeviceChunkReader:
                 "sounddevice is not installed (install with `pip install -e .[voice]`)."
             ) from exc
         try:
-            self._stream = sd.RawInputStream(
-                samplerate=self.sample_rate,
-                blocksize=self.chunk_frames,
-                device=self.device,
-                channels=1,
-                dtype="int16",
-            )
-            getattr(self._stream, "start")()
-        except Exception as exc:  # noqa: BLE001
-            msg = str(exc).lower()
+            self._stream = self._open_stream(sd, self.sample_rate, self.chunk_frames)
+            self._capture_rate = self.sample_rate
+            self._capture_frames = self.chunk_frames
+            return
+        except Exception as first_exc:  # noqa: BLE001
+            msg = str(first_exc).lower()
             if "permission" in msg or "denied" in msg or "not authorized" in msg:
                 raise AudioPermissionError(
                     "Microphone permission denied. Enable it in macOS System Settings -> "
                     "Privacy & Security -> Microphone."
-                ) from exc
-            raise AudioDisconnectedError(f"Failed to open microphone: {exc}") from exc
+                ) from first_exc
+            # Try device native sample rate (macOS CoreAudio frequently requires 48000 Hz).
+            try:
+                dev_info = sd.query_devices(self.device, kind="input")
+                native_rate = int(round(float(dev_info.get("default_samplerate", 48000))))
+            except Exception:
+                native_rate = 48000
+            if native_rate != self.sample_rate and native_rate > 0:
+                native_frames = max(
+                    1, int(round(self.chunk_frames * native_rate / float(self.sample_rate)))
+                )
+                try:
+                    self._stream = self._open_stream(sd, native_rate, native_frames)
+                    self._capture_rate = native_rate
+                    self._capture_frames = native_frames
+                    return
+                except Exception as retry_exc:  # noqa: BLE001
+                    raise AudioDisconnectedError(
+                        f"Failed to open microphone (tried {self.sample_rate}Hz and {native_rate}Hz): {retry_exc}"
+                    ) from retry_exc
+            raise AudioDisconnectedError(f"Failed to open microphone: {first_exc}") from first_exc
 
     def read_chunk(self) -> AudioChunk:
         if self._stream is None:
             raise AudioDisconnectedError("Microphone stream is not open")
         try:
-            data, overflowed = getattr(self._stream, "read")(self.chunk_frames)
+            data, overflowed = getattr(self._stream, "read")(self._capture_frames)
             _ = overflowed
         except Exception as exc:  # noqa: BLE001
             raise AudioDisconnectedError(f"Microphone disconnected: {exc}") from exc
+        raw_bytes = bytes(data)
+        if self._capture_rate != self.sample_rate:
+            raw_bytes = resample_pcm16_mono(raw_bytes, self._capture_rate, self.sample_rate)
         return AudioChunk(
-            pcm16=bytes(data),
+            pcm16=raw_bytes,
             sample_rate=self.sample_rate,
             monotonic_ns=self._clock_ns(),
         )

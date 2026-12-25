@@ -24,12 +24,14 @@ class HumanTakeoverController:
         state_machine: StateMachine,
         event_bus: EventBus,
         approval_gate: Optional[ApprovalGate] = None,
+        on_takeover: Optional[Callable[[str], None]] = None,
         agent_input_grace_ms: float = 120.0,
     ) -> None:
         self.state = shared_state
         self.state_machine = state_machine
         self.event_bus = event_bus
         self.approval_gate = approval_gate
+        self._on_takeover = on_takeover
         self._agent_grace_ns = int(agent_input_grace_ms * 1_000_000)
         self._lock = threading.Lock()
         self._agent_acting_until_ns = 0
@@ -93,6 +95,10 @@ class HumanTakeoverController:
         """Return True if manual takeover was triggered."""
         if origin_is_agent:
             return False
+        if self.state.stopped or self.state_machine.state == AgentState.STOPPED:
+            return False
+        if self.state.paused or self.state_machine.state == AgentState.PAUSED:
+            return False
         now_ns = monotonic_ns()
         with self._lock:
             if now_ns <= self._agent_acting_until_ns or now_ns <= self._ui_suppress_until_ns:
@@ -114,6 +120,8 @@ class HumanTakeoverController:
                 intent_revision=rev.intent_revision,
                 screen_revision=self.state.screen_revision,
             )
+        if self._on_takeover is not None:
+            self._on_takeover(kind)
         self.event_bus.emit(
             "human_takeover",
             EventCategory.TASK,

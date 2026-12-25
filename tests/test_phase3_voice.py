@@ -15,6 +15,7 @@ from reflex.perception.voice_listener import (
     MicrophoneState,
     MockSTTAdapter,
     make_pcm16_tone,
+    resample_pcm16_mono,
 )
 from reflex.runtime import (
     AgentState,
@@ -92,6 +93,13 @@ class TestVoiceAndInterruption(unittest.TestCase):
         self.assertTrue(final_rev.authorizes_execution)  # type: ignore[union-attr]
         self.assertEqual(sm.state, AgentState.PLANNING)
         self.assertIsNotNone(sched.pop_nowait())
+
+    def test_resample_pcm16_mono_48k_to_16k(self) -> None:
+        raw_48k = make_pcm16_tone(50, amplitude=0.3, sample_rate=48000)
+        resampled = resample_pcm16_mono(raw_48k, 48000, 16000)
+        # 50 ms at 16 kHz = 800 samples = 1600 bytes
+        self.assertEqual(len(resampled), 1600)
+        self.assertGreater(AudioChunk(resampled, 16000, 0).rms_energy(), 0.05)
 
     def test_noisy_or_empty_speech_does_not_blindly_resume(self) -> None:
         stt = MockSTTAdapter([("uh", False)])

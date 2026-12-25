@@ -152,7 +152,7 @@ class ReflexSession:
                 settings.inference.model_id
                 if settings.inference.model_id
                 and not settings.inference.model_id.startswith(("mock-", "gemini-"))
-                else "qwen3-vl:8b"
+                else "qwen3-vl:8b-instruct"
             )
             ollama_timeout = max(settings.inference.timeout_seconds, 90.0)
             self.model_adapter = OllamaAdapter(
@@ -238,6 +238,7 @@ class ReflexSession:
             state_machine=self.state_machine,
             event_bus=self.event_bus,
             approval_gate=self.approval_gate,
+            on_takeover=self._on_human_takeover,
         )
 
         # Inference engine
@@ -367,6 +368,14 @@ class ReflexSession:
     def turn_status(self) -> dict[str, Any]:
         return dict(self._turn_status)
 
+    def _on_human_takeover(self, kind: str) -> None:
+        self.ghost_cursor.cancel_preview()
+        self._set_turn_status(
+            "paused",
+            f"Paused — manual takeover ({kind}).",
+            last_error=None,
+        )
+
     async def _infer_callback(
         self,
         frame: FramePacket,
@@ -390,13 +399,14 @@ class ReflexSession:
         try:
             proposal = await self.inference_engine.request_action(ctx, cts)
         except (BudgetExceededError, ModelError, ActionSchemaError) as exc:
-            self._set_turn_status(
-                "error",
-                f"Inference error: {exc}",
-                request_id=cts.request_id,
-                instruction=intent.text,
-                last_error=str(exc),
-            )
+            if not self.state.paused and not self.state.stopped:
+                self._set_turn_status(
+                    "error",
+                    f"Inference error: {exc}",
+                    request_id=cts.request_id,
+                    instruction=intent.text,
+                    last_error=str(exc),
+                )
             self.event_bus.emit(
                 "inference_halted",
                 EventCategory.INFERENCE,
@@ -406,6 +416,8 @@ class ReflexSession:
             )
             return None
         if proposal is None:
+            if self.state.paused or self.state.stopped:
+                return None
             reason = "cancelled/superseded" if cts.is_cancelled else "paused or stale intent"
             self._set_turn_status(
                 "stale_rejected",

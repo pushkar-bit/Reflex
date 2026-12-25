@@ -553,7 +553,7 @@ class OllamaAdapter(ModelAdapter):
 
     def __init__(
         self,
-        model_id: str = "qwen3-vl:8b",
+        model_id: str = "qwen3-vl:8b-instruct",
         *,
         base_url: Optional[str] = None,
         timeout_seconds: float = 180.0,

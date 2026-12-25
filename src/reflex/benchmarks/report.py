@@ -215,7 +215,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     model_id = args.model or (
         "gemini-2.5-flash"
         if args.provider == "gemini"
-        else "qwen3-vl:8b"
+        else "qwen3-vl:8b-instruct"
         if args.provider == "ollama"
         else "claude-3-5-sonnet-20241022"
     )

@@ -48,8 +48,15 @@ class TestPhase10EndToEndSession(unittest.TestCase):
                 self.assertEqual(paused, ["global_hotkey_pause"])
                 self.assertEqual(router.handle_pointer("mouse_click", origin_is_agent=True), "ignored")
                 self.assertEqual(router.handle_pointer("mouse_click", origin_is_agent=False), "takeover")
+                # Duplicate takeover while already PAUSED must NOT bump intent_rev or emit again.
+                rev_after_first = session.state.intent_revision
+                self.assertEqual(session.turn_status()["status"], "paused")
+                self.assertEqual(router.handle_key("a", frozenset()), "ignored")
+                self.assertEqual(router.handle_pointer("mouse_click", origin_is_agent=False), "ignored")
+                self.assertEqual(session.state.intent_revision, rev_after_first)
 
                 # Dashboard UI focus suppresses keyboard/mouse takeover, while hotkeys stay live.
+                session.handle_control({"action": "resume"})
                 session.handle_control({"action": "ui_focus", "active": True})
                 self.assertEqual(router.handle_key("a", frozenset()), "ignored")
                 self.assertEqual(router.handle_pointer("mouse_click", origin_is_agent=False), "ignored")
@@ -58,7 +65,8 @@ class TestPhase10EndToEndSession(unittest.TestCase):
 
                 # typed_command clears takeover and suppresses immediate button-click self-pause.
                 session.state.set_stopped(False)
-                session.state_machine.reset("test_reset")
+                if session.state_machine.state == AgentState.STOPPED:
+                    session.state_machine.reset("test_reset")
                 res = session.handle_control({"action": "typed_command", "text": "Open my project folder"})
                 self.assertTrue(res["ok"])
                 self.assertFalse(session.takeover.takeover_active)
