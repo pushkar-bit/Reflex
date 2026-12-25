@@ -15,9 +15,9 @@ infer_actions()   ──► Interchangeable ModelAdapter (Ollama / Gemini / Anth
 execute_actions() ──► Local PolicyEngine + ApprovalGate + TargetValidator + SerializedExecutor
 ```
 
-- **Local perception:** `MSSScreenSource` (`1512×982` live capture verified at **29.67 FPS**), downsampled grayscale + perceptual dHash change detection, coalescing window, and ignore regions.
-- **Offline voice:** `VoskSTTAdapter` (`models/vosk-model-small-en-us-0.15`) + `SoundDeviceChunkReader` (`MacBook Pro Microphone`) + typed command fallback sharing the exact same intent pipeline.
-- **Model-agnostic inference:** Swappable `ModelAdapter` supporting **local Ollama (`qwen3-vl:8b`, \$0/month)**, **Google Gemini (`gemini-2.5-flash`)**, **Anthropic (`claude-3-5-sonnet-20241022`)**, and a deterministic **`MockModelAdapter`** for CI/tests.
+- **Local perception:** `MSSScreenSource` (`1512×982` live capture verified at **27.3–29.5 FPS**), downsampled grayscale + perceptual dHash change detection, coalescing window, and ignore regions.
+- **Offline voice:** `VoskSTTAdapter` (`models/vosk-model-small-en-us-0.15`) + `SoundDeviceChunkReader` (automatic `48 kHz → 16 kHz` resampling on `MacBook Pro Microphone`) + typed command fallback sharing the exact same intent pipeline.
+- **Model-agnostic inference:** Swappable `ModelAdapter` supporting **local Ollama (`qwen3-vl:8b-instruct`, \$0/month, `[0, 1000]` → Retina px scaling)**, **Google Gemini (`gemini-2.5-flash`)**, **Anthropic (`claude-3-5-sonnet-20241022`)**, and a deterministic **`MockModelAdapter`** for CI/tests.
 
 ---
 
@@ -38,7 +38,7 @@ execute_actions() ──► Local PolicyEngine + ApprovalGate + TargetValidator 
 - **Persistent Task Checkpoints & Local Recipes** ([tasks/](src/reflex/tasks/)): SQLite-backed checkpoints (evidence-gated completion, migrations, corruption backup/recovery), goal reconciliation, and approval-gated reusable recipes (`0` model calls).
 - **Independent Safety Boundary** ([execution/](src/reflex/execution/)): Local `PolicyEngine` + expiring `ApprovalGate` overriding advisory model risk labels (`dry_run: true` by default; `PyAutoGUIBackend` requires explicit `allow_live=True`).
 - **React + Vite + TypeScript Dashboard** ([dashboard/](dashboard/)): Loopback WebSocket API (`127.0.0.1`, Origin check, session token auth), Vercel config (`dashboard/vercel.json`), live approvals, recipe CRUD/run, live settings editor, and opt-in **Replay Scrubber** (`GET /api/replay/<session_id>`).
-- **Automated Tests & Benchmark Charts:** **`78/78` Python tests**, **`3/3` dashboard Node tests**, and reproducible JSON/CSV/SVG benchmarks ([docs/BENCHMARK_REPORT.md](docs/BENCHMARK_REPORT.md)).
+- **Automated Tests & Benchmark Charts:** **`83/83` Python tests**, **`4/4` dashboard Node tests**, and reproducible JSON/CSV/SVG benchmarks ([BENCHMARKS.md](BENCHMARKS.md) · [docs/BENCHMARK_REPORT.md](docs/BENCHMARK_REPORT.md)).
 
 ---
 
@@ -51,29 +51,29 @@ execute_actions() ──► Local PolicyEngine + ApprovalGate + TargetValidator 
 | **60-Trial Suite: Dynamic UI / Interrupts (synthetic_mock)** | `3` stale exec (`0%` ok) | **`0` stale exec (`100%` ok)** | Region-aware validation & cancel |
 | **60-Trial Suite: `idle_desktop` model calls** | `12` calls | **`0` calls** | Local change detection |
 | **60-Trial Suite: `repeat_recipe` p50 / calls** | `91.7 ms` (`12` calls) | **`21.2 ms` (`0` calls)** | Deterministic local fast-lane |
-| **Live macOS Capture & Stop (M3 Pro, `mss` + `vosk`)** | — | **`28.6–29.8 FPS` / `0.513 ms` stop** | `164,500` frames, `1`-frame slot |
-| **Live Local Ollama (`qwen3-vl:8b` 8.2B Q4_K_M, \$0/mo)** | — | **`13.7 s`** (`328` tok, no `format:json`) | `~25.5 tok/s` Metal; `5.1×` faster than `format:json` (`70.4 s`). *Thinking variant exceeded `num_predict=2048` on 3-trial stress run (`0/3` completed); use a non-thinking VLM for `<1 s` targets.* |
+| **Live macOS Capture & Stop (M3 Pro, `mss` + `vosk`)** | — | **`27.3–29.5 FPS` / `0.243 ms` stop** | Single latest-frame slot; log cut `736 MB → 147 KB` |
+| **Live Local Ollama (`qwen3-vl:8b-instruct` 8.2B, \$0/mo)** | — | **`~3.5–3.8 s` warm / `~9.6 s` cold** | **`2–5 px`** accuracy, **`1,253 ms`** cursor dwell; replaces `~90 s` thinking timeouts |
 
-> Synthetic (`synthetic_mock`) and live (`live_model`) results are strictly separated. See [docs/BENCHMARK_REPORT.md](docs/BENCHMARK_REPORT.md) and [docs/benchmark_chart.svg](docs/benchmark_chart.svg).
+> Synthetic (`synthetic_mock`) and live (`live_model`) results are strictly separated. See [BENCHMARKS.md](BENCHMARKS.md), [docs/BENCHMARK_REPORT.md](docs/BENCHMARK_REPORT.md), and [docs/benchmark_chart.svg](docs/benchmark_chart.svg).
 
 ---
 
 ## Quickstart (macOS — 100% Local, \$0/month)
 
 ```bash
-# 1. Start local Ollama & pull the vision model (one-time)
+# 1. Start local Ollama & pull the non-thinking vision model (one-time)
 open -a Ollama
-/Applications/Ollama.app/Contents/Resources/ollama pull qwen3-vl:8b
+/Applications/Ollama.app/Contents/Resources/ollama pull qwen3-vl:8b-instruct
 
 # 2. Launch Reflex in safe dry-run mode (live MSS capture + Vosk STT + OS hooks + dashboard)
 PYTHONPATH=src .venv/bin/python -m reflex.cli serve \
-  --provider ollama --model qwen3-vl:8b --backend mss \
+  --provider ollama --backend mss \
   --vosk-model models/vosk-model-small-en-us-0.15 \
   --enable-os-hooks --port 8766
 
 # 3. Run automated verification
-make test              # 78/78 Python tests
-make test-dashboard    # 3/3 dashboard Node tests
+make test              # 83/83 Python tests
+make test-dashboard    # 4/4 dashboard Node tests
 make demo              # Scripted fixture demo (correction, pointing, takeover, recipe)
 make benchmark         # Regenerate sequential vs concurrent CSV/JSON/SVG report
 ```
@@ -87,4 +87,4 @@ make benchmark         # Regenerate sequential vs concurrent CSV/JSON/SVG report
 
 ## Documentation
 
-- [`docs/PRD.md`](docs/PRD.md) · [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) · [`docs/BENCHMARK_REPORT.md`](docs/BENCHMARK_REPORT.md) · [`docs/RELEASE_REPORT.md`](docs/RELEASE_REPORT.md) · [`docs/SETUP_MACOS.md`](docs/SETUP_MACOS.md) · [`docs/DEMO_SCRIPT.md`](docs/DEMO_SCRIPT.md)
+- [`ARCHITECTURE.md`](ARCHITECTURE.md) · [`BENCHMARKS.md`](BENCHMARKS.md) · [`docs/PRD.md`](docs/PRD.md) · [`docs/BENCHMARK_REPORT.md`](docs/BENCHMARK_REPORT.md) · [`docs/RELEASE_REPORT.md`](docs/RELEASE_REPORT.md) · [`docs/SETUP_MACOS.md`](docs/SETUP_MACOS.md) · [`docs/DEMO_SCRIPT.md`](docs/DEMO_SCRIPT.md)
