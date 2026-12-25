@@ -13,7 +13,7 @@ import urllib.request
 import uuid
 import zlib
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Callable, Deque, Optional, Sequence
 
 from reflex.contracts.actions import ActionProposal, ActionType, AdvisoryRisk
@@ -562,6 +562,7 @@ class OllamaAdapter(ModelAdapter):
         temperature: float = 0.1,
         json_mode: bool = False,
         max_image_width: int = 960,
+        coordinate_scale: Optional[float] = None,
     ) -> None:
         self.model_id = model_id
         resolved = (
@@ -579,6 +580,14 @@ class OllamaAdapter(ModelAdapter):
         self.temperature = temperature
         self.json_mode = json_mode
         self.max_image_width = max_image_width
+        if coordinate_scale is None:
+            lowered = model_id.lower()
+            # Qwen3-VL / Qwen2.5-VL natively return normalized [0, 1000] pointer coordinates.
+            self.coordinate_scale = (
+                1000.0 if any(tag in lowered for tag in ("qwen3-vl", "qwen2.5-vl", "qwen2.5vl", "qwen-vl")) else 0.0
+            )
+        else:
+            self.coordinate_scale = max(0.0, float(coordinate_scale))
 
     @property
     def endpoint_url(self) -> str:
@@ -668,6 +677,7 @@ class OllamaAdapter(ModelAdapter):
             default_intent_revision=context.intent_revision,
             default_window_id=context.frame_metadata.active_window_id,
         )
+        proposal = self._scale_coordinates(proposal, context)
         return ModelResponse(
             request_id=request_id,
             proposal=proposal,
@@ -677,6 +687,33 @@ class OllamaAdapter(ModelAdapter):
             raw_output=raw_text,
             cache_hit=False,
         )
+
+    def _scale_coordinates(
+        self, proposal: ActionProposal, context: InferenceContext
+    ) -> ActionProposal:
+        """Map normalized VLM coordinates (e.g. Qwen3-VL [0, 1000]) into logical pixels."""
+        scale = self.coordinate_scale
+        if scale <= 0 or proposal.x is None or proposal.y is None:
+            return proposal
+        if not (0 <= proposal.x <= scale and 0 <= proposal.y <= scale):
+            return proposal
+        if context.crop_region is not None:
+            origin_x = context.crop_region.x
+            origin_y = context.crop_region.y
+            width = context.crop_region.width
+            height = context.crop_region.height
+        else:
+            geo = context.frame_metadata.geometry
+            origin_x = geo.origin_x
+            origin_y = geo.origin_y
+            width = geo.width
+            height = geo.height
+        scaled_x = int(round(origin_x + (proposal.x / scale) * width))
+        scaled_y = int(round(origin_y + (proposal.y / scale) * height))
+        # Clamp strictly inside target bounds so edge clicks stay valid.
+        scaled_x = max(origin_x, min(origin_x + width - 1, scaled_x))
+        scaled_y = max(origin_y, min(origin_y + height - 1, scaled_y))
+        return replace(proposal, x=scaled_x, y=scaled_y)
 
     async def propose_action(
         self,

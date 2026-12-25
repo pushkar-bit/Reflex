@@ -206,6 +206,62 @@ class TestInferenceSchemaAndContext(unittest.TestCase):
             with self.assertRaises(ModelError):
                 adapter._post_json(body)
 
+    def test_ollama_adapter_scales_qwen3_vl_normalized_coords_to_display_geometry(self) -> None:
+        source = FakeScreenSource(width=1512, height=982)
+        state = SharedRuntimeState()
+        intent, _, _ = state.bump_intent(source=IntentSource.TYPED, text="click open demo", is_final=True)
+        frame = source.capture(1)
+        ctx = ContextBuilder().build(frame=frame, intent=intent)
+
+        # Auto-enabled [0, 1000] scaling for qwen3-vl
+        qwen = OllamaAdapter(model_id="qwen3-vl:8b-instruct", base_url="http://localhost:11434")
+        self.assertEqual(qwen.coordinate_scale, 1000.0)
+        fake_resp = {
+            "message": {
+                "content": json.dumps(
+                    {
+                        "action": "click",
+                        "x": 497,
+                        "y": 588,
+                        "target_description": "OPEN DEMO",
+                    }
+                )
+            },
+            "prompt_eval_count": 100,
+            "eval_count": 20,
+        }
+        with mock.patch.object(qwen, "_post_json", return_value=fake_resp):
+            resp = asyncio.run(
+                qwen.propose_action(ctx, "req-q1", CancellationTokenSource("req-q1").token)
+            )
+        self.assertEqual(resp.proposal.x, 751)  # type: ignore[union-attr]
+        self.assertEqual(resp.proposal.y, 577)  # type: ignore[union-attr]
+
+        # Crop region mapping
+        crop_ctx = ContextBuilder().build(frame=frame, intent=intent, relevant_region=Region(100, 200, 400, 300))
+        with mock.patch.object(
+            qwen,
+            "_post_json",
+            return_value={
+                "message": {"content": json.dumps({"action": "click", "x": 500, "y": 500, "target_description": "Center"})}
+            },
+        ):
+            crop_resp = asyncio.run(
+                qwen.propose_action(crop_ctx, "req-q2", CancellationTokenSource("req-q2").token)
+            )
+        self.assertEqual(crop_resp.proposal.x, 300)  # type: ignore[union-attr]
+        self.assertEqual(crop_resp.proposal.y, 350)  # type: ignore[union-attr]
+
+        # Explicit opt-out or non-Qwen model leaves pixel coordinates unchanged
+        pixel_adapter = OllamaAdapter(model_id="llava:latest", base_url="http://localhost:11434")
+        self.assertEqual(pixel_adapter.coordinate_scale, 0.0)
+        with mock.patch.object(pixel_adapter, "_post_json", return_value=fake_resp):
+            raw_resp = asyncio.run(
+                pixel_adapter.propose_action(ctx, "req-q3", CancellationTokenSource("req-q3").token)
+            )
+        self.assertEqual(raw_resp.proposal.x, 497)  # type: ignore[union-attr]
+        self.assertEqual(raw_resp.proposal.y, 588)  # type: ignore[union-attr]
+
     def test_load_dotenv_preserves_existing_env(self) -> None:
         with tempfile.NamedTemporaryFile("w", suffix=".env", delete=False) as tmp:
             tmp.write('# comment\nTEST_DOTENV_A="hello"\nTEST_DOTENV_B=from_file\n')

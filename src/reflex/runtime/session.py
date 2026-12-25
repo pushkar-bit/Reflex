@@ -575,7 +575,7 @@ class ReflexSession:
                 if self.native_overlay is not None:
                     dwell_s = max(self.ghost_cursor.preview_delay_ms, 1200) / 1000.0
                     await asyncio.sleep(dwell_s)
-        elif result.status == ExecutionStatus.REJECTED_STALE:
+        elif result.status == ExecutionStatus.REJECTED:
             self._set_turn_status(
                 "stale_rejected",
                 f"Rejected as stale: {validation.reason}",
